@@ -1,6 +1,6 @@
-# claude-code-rs 0.3.0
+# agent-cli-rs 0.3.0
 
-Phase 2 of the clean-room Rust Claude Code-style CLI: streaming, OAuth refresh, an MCP client,
+Phase 2 of the clean-room Rust agentic coding CLI: streaming, OAuth refresh, an MCP client,
 more tools, output styles and extended thinking.
 
 **Clean-room:** original Rust, no Claude Code source, prompt text, strings or assets. Claude Code

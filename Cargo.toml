@@ -4,10 +4,10 @@ version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT"
-description = "Clean-room Rust Claude Code-style agentic coding CLI: REPL and headless, Anthropic Messages API, tools, permissions, hooks, sessions"
-repository = "https://github.com/hunterlaidlawwork/claude-code-rs"
+description = "Clean-room agentic coding CLI in Rust: REPL and headless, Anthropic Messages API, tools, permissions, hooks, sessions"
+repository = "https://github.com/hunterlaidlawwork/agent-cli-rs"
 readme = "README.md"
-keywords = ["claude-code", "agent", "cli", "anthropic", "rust"]
+keywords = ["agent-cli", "agent", "cli", "anthropic", "rust"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]

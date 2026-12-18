@@ -1,6 +1,6 @@
 ---
 name: claude-code-rs
-description: "Use when you need a headless coding agent loop, ACP agent server, or Claude Code-style terminal agent. Run claude-code-rs."
+description: "Use when you need a headless coding agent loop, ACP agent server, or terminal coding agent. Run claude-code-rs."
 version: 0.2.0
 author: claude-code-rs contributors
 license: MIT

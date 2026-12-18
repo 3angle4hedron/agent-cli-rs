@@ -5,14 +5,14 @@
  █▄▄ █░█ █▀█ █▄█ █▄▀ ██▄   █▄▄ █▄█ █▄▀ ██▄   █▀▄ ▄█ ▄█
 </pre>
 
-**Clean-room Claude Code-style agentic coding CLI — one MIT Rust binary, REPL and headless.**
+**Clean-room agentic coding CLI in Rust — one MIT binary, REPL and headless.**
 
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![CI](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/claude-code-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hunterlaidlawwork/claude-code-rs/actions/workflows/ci.yml)
-[![Audit](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/claude-code-rs/audit.yml?branch=main&style=flat-square&label=Audit)](https://github.com/hunterlaidlawwork/claude-code-rs/actions/workflows/audit.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/agent-cli-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hunterlaidlawwork/agent-cli-rs/actions/workflows/ci.yml)
+[![Audit](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/agent-cli-rs/audit.yml?branch=main&style=flat-square&label=Audit)](https://github.com/hunterlaidlawwork/agent-cli-rs/actions/workflows/audit.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![clean room](https://img.shields.io/badge/clean--room-original%20Rust-6f42c1?style=flat-square)](#clean-room-and-legal-notice)
-[![version](https://img.shields.io/badge/version-0.2.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/claude-code-rs/releases/latest)
+[![version](https://img.shields.io/badge/version-0.2.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/agent-cli-rs/releases/latest)
 
 </div>
 
@@ -35,7 +35,7 @@ rules from settings) plus `PreToolUse` / `PostToolUse` / `Notification` command 
 `@imports`, custom commands, agents and skills. Stores transcripts as JSONL in
 `~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl` with `--resume`, `--continue` and
 `/resume`, and reports a clearly labelled cost **estimate**.
-**Why:** The Claude Code workflow — terminal agent, markdown-defined commands/agents/skills, memory
+**Why:** The terminal agent workflow — markdown-defined commands/agents/skills, memory
 files, permission modes, hooks, resumable sessions — is worth having as our own Rust tool with no
 Anthropic code in it and with session data kept under our own directory.
 **Interfaces:** CLI `claude-code-rs [-p PROMPT] [--model M] [--permission-mode MODE] [--resume ID]
@@ -73,7 +73,7 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | [claude-ref-rs](https://github.com/hunterlaidlawwork/claude-ref-rs) | Claude Code interop and inspector |
 | [license-guard-rs](https://github.com/hunterlaidlawwork/license-guard-rs) | licence policy check and licence-writing CLI + skill |
 | [host-exec-rs](https://github.com/hunterlaidlawwork/host-exec-rs) | token-gated loopback host-command bridge |
-| [claude-code-rs](https://github.com/hunterlaidlawwork/claude-code-rs) | clean-room Claude Code-style agentic coding CLI |
+| [claude-code-rs](https://github.com/hunterlaidlawwork/agent-cli-rs) | clean-room Claude Code-style agentic coding CLI |
 | [imgrid-rs](https://github.com/hunterlaidlawwork/imgrid-rs) | image-grid cut/pack and text-to-PNG token savings CLI + skill |
 | [triad-forge-rs](https://github.com/hunterlaidlawwork/triad-forge-rs) | self-authorized security testing (web DAST, SAST sinks, LLM probes, AI-defense adversary) + SARIF and fix queue |
 | [secure-tree-rs](https://github.com/hunterlaidlawwork/secure-tree-rs) | repo inventory, git-bundle backup, restore proof, encrypted single-repo snapshot and GitHub hardening CLI + skill |
@@ -377,9 +377,9 @@ Rust tools that build on each other and on Hermes Agent:
 | Repo | What it does |
 |---|---|
 | `hermes-powerkit` | Setup, orchestration, hub on :8788, egui app, token switch |
-| `claude-ref-rs` | Clean-room Claude Code config inspector and Hermes interop |
+| `config-ref-rs` | Clean-room inspector for Claude Code config and Hermes interop |
 | `license-guard-rs` | Licence policy check, ask/init, decision-table skill |
-| `claude-code-rs` | This repo: clean-room Claude Code-style agentic CLI + skill |
+| `agent-cli-rs` | This repo: clean-room agentic coding CLI + skill |
 
 ## Requirements
 
