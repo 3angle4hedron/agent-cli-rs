@@ -28,7 +28,7 @@ request is billed per token against your `ANTHROPIC_API_KEY` (each run prints a 
 estimate). It avoids per-token charges only if you point it at an existing Claude Code
 subscription/OAuth login (`~/.claude/.credentials.json`) instead.
 
-## What this part is
+## About
 
 **What:** Rust CLI `claude-code-rs`: an interactive REPL, a one-shot `-p/--print` mode and an ACP
 (Agent Client Protocol) server (`claude-code-rs acp`) for an agentic coding assistant. Speaks the
@@ -168,6 +168,18 @@ sh install.sh                 # without cargo it downloads the release asset
 
 Requirements: Rust 1.80+ and cargo to build; Linux or macOS; `bash` on PATH for the Bash tool. The
 CLI itself uses HTTPS only to the API base URL you configure.
+
+## Quick start
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-...     # or use an existing ~/.claude/.credentials.json login
+claude-code-rs                          # interactive REPL in the current directory
+claude-code-rs -p "fix the failing test" --model sonnet
+```
+
+Reads `~/.claude/settings.json`, project `.claude/settings.json` and `CLAUDE.md` from the working
+directory; sessions are stored under `~/.claude-code-rs/` and resume with `--resume` / `--continue`.
+See [Usage](#usage) for flags, the ACP server and slash commands.
 
 ## Usage
 
@@ -414,7 +426,7 @@ Thank you to everyone whose work this part stands on.
 
 - **Rust, Cargo, clippy and rustfmt** — the Rust Project Developers and contributors (rust-lang.org); everything here is Rust.
 - [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) — the Hermes Agent gateway, CLI, protocol and docs this part plugs into; thank you to Nous Research and every Hermes contributor.
-- [hunterlaidlawwork/hermes-stack](https://github.com/hunterlaidlawwork/hermes-stack) — the umbrella manifest, install order and stack contract this part lives in; thank you, Hunter.
+- [hunterlaidlawwork/hermes-stack](https://github.com/hunterlaidlawwork/hermes-stack) — the umbrella manifest, install order and stack contract this part lives in.
 - **[Anthropic Claude Code](https://docs.anthropic.com/en/docs/claude-code)** — the public documentation and the leaked 2026-03-31 source archive were studied as a read-only reference for CLI behaviour and file formats; the Anthropic Messages API is the backend this client speaks to. Thank you to Anthropic and the Claude Code team.
 
 **Direct dependencies** (`Cargo.toml`; versions from `Cargo.lock`)

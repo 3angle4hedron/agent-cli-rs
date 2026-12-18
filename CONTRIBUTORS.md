@@ -2,7 +2,7 @@
 
 ## Author
 
-- **Hunter / LO** — author and maintainer ([@hunterlaidlawwork](https://github.com/hunterlaidlawwork)).
+- **hunterlaidlawwork** — author and maintainer ([@hunterlaidlawwork](https://github.com/hunterlaidlawwork)).
 
 ## AI assistance
 
