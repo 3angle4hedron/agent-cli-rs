@@ -91,10 +91,11 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | hermes-port-rs | port a machine's prior AI setup into Hermes — scan, plan, safe apply, Rust rebuild plans |
 | [artbridge-rs](https://github.com/Hermes-cli-rs/artbridge-rs) | bridge and control client for 19 installed design apps |
 | [token-spend-rs](https://github.com/Hermes-cli-rs/token-spend-rs) | token cost and spend analysis |
+| [errfix-rs](https://github.com/Hermes-cli-rs/errfix-rs) | report errors and fix them |
 
-- **How it works together:** [HOW-IT-WORKS.md](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/HOW-IT-WORKS.md)
-- **Stack manifest:** [stack.json](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/stack.json) · stack version `0.1.0` · this part `agent-cli-rs` synced from commit `dfb6064`
-- **Self-description:** `stack-part.json` · **Canonical excerpt:** [POSITIONING.md](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/POSITIONING.md)
+- **How it works together:** [HOW-IT-WORKS.md](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/HOW-IT-WORKS.md)
+- **Stack manifest:** [stack.json](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/stack.json) · stack version `0.1.0` · this part `agent-cli-rs` synced from commit `dfb6064`
+- **Self-description:** `stack-part.json` · **Canonical excerpt:** [POSITIONING.md](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/POSITIONING.md)
 <!-- STACK:AUTO:END stack -->
 
 ## Clean-room and legal notice
