@@ -1,21 +1,30 @@
-//! Anthropic Messages API client over HTTPS (non-streaming).
+//! Anthropic Messages API client over HTTPS: streaming (SSE) and
+//! non-streaming.
 //!
 //! Credentials come from `ANTHROPIC_API_KEY` (sent as `x-api-key`),
-//! `ANTHROPIC_AUTH_TOKEN` (sent as a bearer token), or an existing Claude Code
-//! login in `~/.claude/.credentials.json` (`claudeAiOauth.accessToken`, sent
-//! as a bearer token with the OAuth beta header). The base URL can be
-//! overridden with `CLAUDE_CODE_RS_BASE_URL` or `ANTHROPIC_BASE_URL`, which is
-//! how the mock server tests and the demo point the client at localhost.
+//! `ANTHROPIC_AUTH_TOKEN` (sent as a plain bearer token), or an existing
+//! Claude Code login in `~/.claude/.credentials.json`
+//! (`claudeAiOauth.accessToken`, sent as a bearer token with the OAuth beta
+//! header). An expired Claude Code OAuth token is refreshed with its
+//! `refreshToken` before the request and written back with mode 0600 (see
+//! [`crate::oauth`]). The base URL can be overridden with
+//! `CLAUDE_CODE_RS_BASE_URL` or `ANTHROPIC_BASE_URL`, which is how the mock
+//! server tests and the demo point the client at localhost.
 //!
-//! Requests are non-streaming (`stream` is not set). Prompt caching is on by
+//! Agent turns stream by default ([`Client::send_streaming`], `stream: true`
+//! and SSE events assembled by [`crate::sse`]); [`Client::send`] keeps the
+//! non-streaming JSON path working (`--no-stream`). Prompt caching is on by
 //! default: an ephemeral cache breakpoint is placed on the system prompt, on
 //! the last tool definition and on the last block of the last message.
 
 use crate::config;
+use crate::oauth;
+use crate::session;
+use crate::sse;
 use crate::types::{Block, MessagesResponse, Msg};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Model used when neither the CLI nor settings name one.
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
@@ -57,8 +66,11 @@ pub fn resolve_model(requested: Option<&str>) -> String {
 pub enum AuthStyle {
     /// `x-api-key` header.
     ApiKey,
-    /// `Authorization: Bearer` plus the OAuth beta header.
+    /// `Authorization: Bearer` only (generic auth token, no OAuth beta header).
     Bearer,
+    /// `Authorization: Bearer` plus `anthropic-beta: oauth-2025-04-20`
+    /// (a Claude Code OAuth login).
+    OAuth,
 }
 
 /// A resolved credential. `Debug` never prints the secret.
@@ -124,7 +136,7 @@ pub fn read_credentials_file(path: &Path) -> Option<Credential> {
         .and_then(|e| e.as_u64());
     Some(Credential {
         value: token,
-        style: AuthStyle::Bearer,
+        style: AuthStyle::OAuth,
         source: format!("oauth token from {}", path.display()),
         expires_at_ms: expires,
     })
@@ -227,17 +239,39 @@ pub struct MessageRequest {
     pub tools: Vec<Value>,
     /// Place prompt-cache breakpoints.
     pub cache: bool,
+    /// Send `stream: true` and parse the SSE response (see [`Client::send_streaming`]).
+    pub stream: bool,
+    /// Extended thinking budget in tokens (`thinking: {type: enabled, budget_tokens}`).
+    pub thinking: Option<u32>,
 }
 
 impl MessageRequest {
     /// Build the JSON body sent to `/v1/messages`.
     pub fn body(&self) -> Value {
+        let mut max_tokens = if self.max_tokens == 0 {
+            DEFAULT_MAX_TOKENS
+        } else {
+            self.max_tokens
+        };
+        if let Some(budget) = self.thinking {
+            // The API requires max_tokens to exceed the thinking budget.
+            max_tokens = max_tokens.max(budget.saturating_add(4096));
+        }
         let mut body = json!({
             "model": self.model,
-            "max_tokens": if self.max_tokens == 0 { DEFAULT_MAX_TOKENS } else { self.max_tokens },
+            "max_tokens": max_tokens,
             "messages": self.messages_json(),
         });
         let map = body.as_object_mut().expect("body is an object");
+        if self.stream {
+            map.insert("stream".to_string(), json!(true));
+        }
+        if let Some(budget) = self.thinking.filter(|b| *b > 0) {
+            map.insert(
+                "thinking".to_string(),
+                json!({"type": "enabled", "budget_tokens": budget}),
+            );
+        }
         if !self.system.trim().is_empty() {
             let mut block = json!({"type": "text", "text": self.system});
             if self.cache {
@@ -315,10 +349,25 @@ impl Client {
     }
 
     /// Build a client from the environment and the Claude Code credential file.
+    ///
+    /// An expired Claude Code OAuth login is refreshed with its refresh token
+    /// first; a refresh failure is reported as a configuration error that says
+    /// what to do.
     pub fn from_env(model: &str) -> Result<Client, ApiError> {
         let home = config::home_dir().map_err(ApiError::Config)?;
         let config_dir = config::claude_config_dir(&home);
         let credential = resolve_credential(&env_get, &config_dir).map_err(ApiError::Config)?;
+        let credential = if credential.style == AuthStyle::OAuth {
+            let path = config_dir.join(".credentials.json");
+            let now_ms = session::unix_millis(SystemTime::now());
+            match oauth::ensure_fresh_credential(&path, &credential, now_ms, &env_get) {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => credential,
+                Err(message) => return Err(ApiError::Config(message)),
+            }
+        } else {
+            credential
+        };
         let base_url = resolve_base_url(&env_get);
         Client::new(&base_url, credential, model)
     }
@@ -352,13 +401,33 @@ impl Client {
             .header("user-agent", format!("claude-code-rs/{}", env!("CARGO_PKG_VERSION")));
         match self.credential.style {
             AuthStyle::ApiKey => builder.header("x-api-key", self.credential.value.as_str()),
-            AuthStyle::Bearer => builder
+            AuthStyle::Bearer => builder.header("authorization", format!("Bearer {}", self.credential.value)),
+            AuthStyle::OAuth => builder
                 .header("authorization", format!("Bearer {}", self.credential.value))
                 .header("anthropic-beta", OAUTH_BETA),
         }
     }
 
-    /// Send one request, retrying transient statuses (429, 500, 502, 503, 529).
+    fn auth_hint(&self) -> &'static str {
+        match self.credential.style {
+            AuthStyle::OAuth => {
+                " If this is a Claude Code OAuth token it may have expired or been revoked: this tool refreshes expired tokens from ~/.claude/.credentials.json automatically, but if a refresh was not possible run `claude` to sign in again, or set ANTHROPIC_API_KEY."
+            }
+            AuthStyle::Bearer => " Check ANTHROPIC_AUTH_TOKEN.",
+            AuthStyle::ApiKey => " Check ANTHROPIC_API_KEY.",
+        }
+    }
+
+    fn error_for_status(&self, status: u16, text: &str) -> ApiError {
+        let message = error_message(text);
+        if status == 401 || status == 403 {
+            return ApiError::Auth(format!("{message}.{}", self.auth_hint()));
+        }
+        ApiError::Http { status, message }
+    }
+
+    /// Send one request without streaming, retrying transient statuses
+    /// (429, 500, 502, 503, 529).
     pub fn send(&self, request: &MessageRequest) -> Result<MessagesResponse, ApiError> {
         let body = request.body();
         let url = self.endpoint();
@@ -378,23 +447,57 @@ impl Client {
                     .map_err(|err| ApiError::Decode(format!("{err}; body starts with: {}", snippet(&text))))?;
                 return Ok(parsed);
             }
-            let message = error_message(&text);
             let transient = matches!(status, 429 | 500 | 502 | 503 | 529);
             if transient && attempt < 2 {
                 attempt += 1;
                 std::thread::sleep(Duration::from_millis(400 * u64::from(attempt)));
                 continue;
             }
-            if status == 401 || status == 403 {
-                let hint = match self.credential.style {
-                    AuthStyle::Bearer => {
-                        " If this is a Claude Code OAuth token it may have expired: run `claude` to refresh it, or set ANTHROPIC_API_KEY."
-                    }
-                    AuthStyle::ApiKey => " Check ANTHROPIC_API_KEY.",
-                };
-                return Err(ApiError::Auth(format!("{message}.{hint}")));
+            return Err(self.error_for_status(status, &text));
+        }
+    }
+
+    /// Send one streaming request (`stream: true`) and rebuild the response
+    /// from the SSE event stream. Text and thinking deltas are handed to
+    /// `on_delta` as they arrive; tool-use input JSON is accumulated from
+    /// `input_json_delta` fragments. Transient statuses are retried before any
+    /// event is read, exactly like [`Client::send`].
+    pub fn send_streaming(
+        &self,
+        request: &MessageRequest,
+        on_delta: &mut dyn FnMut(sse::Delta<'_>),
+    ) -> Result<MessagesResponse, ApiError> {
+        let mut body = request.body();
+        if let Some(map) = body.as_object_mut() {
+            map.insert("stream".to_string(), json!(true));
+        }
+        let url = self.endpoint();
+        let mut attempt: u32 = 0;
+        loop {
+            let response = self
+                .apply_headers(self.http.post(&url))
+                .json(&body)
+                .send()
+                .map_err(|err| ApiError::Network(err.to_string()))?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                let text = response
+                    .text()
+                    .map_err(|err| ApiError::Network(format!("cannot read error body: {err}")))?;
+                let transient = matches!(status, 429 | 500 | 502 | 503 | 529);
+                if transient && attempt < 2 {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(400 * u64::from(attempt)));
+                    continue;
+                }
+                return Err(self.error_for_status(status, &text));
             }
-            return Err(ApiError::Http { status, message });
+            let mut response = response;
+            let mut accumulator = sse::Accumulator::new();
+            let mut on_event =
+                |event: &str, data: &str| -> Result<(), String> { accumulator.feed(event, data, on_delta) };
+            sse::read_events(&mut response, &mut on_event).map_err(ApiError::Decode)?;
+            return accumulator.finish().map_err(ApiError::Decode);
         }
     }
 }
@@ -459,7 +562,7 @@ mod tests {
         .unwrap();
         let from_file = resolve_credential(&env_empty, &dir).unwrap();
         assert_eq!(from_file.value, "oauth-secret");
-        assert_eq!(from_file.style, AuthStyle::Bearer);
+        assert_eq!(from_file.style, AuthStyle::OAuth);
         assert_eq!(from_file.expires_at_ms, Some(9_999_999_999_999));
         assert!(!from_file.is_expired(1));
         assert!(from_file.is_expired(10_000_000_000_000));
@@ -480,6 +583,7 @@ mod tests {
         };
         let auth = resolve_credential(&env_both, &dir).unwrap();
         assert_eq!(auth.style, AuthStyle::Bearer);
+        assert_ne!(auth.style, AuthStyle::OAuth, "auth tokens get no OAuth beta header");
         assert!(auth.expires_at_ms.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -516,7 +620,51 @@ mod tests {
                 json!({"name":"Write","description":"write","input_schema":{"type":"object"}}),
             ],
             cache,
+            stream: false,
+            thinking: None,
         }
+    }
+
+    fn demo_client(style: AuthStyle) -> Client {
+        Client::new(
+            "http://127.0.0.1:1",
+            Credential {
+                value: "secret".to_string(),
+                style,
+                source: "test".to_string(),
+                expires_at_ms: None,
+            },
+            "claude-sonnet-5-5",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn auth_headers_are_tidy_per_style() {
+        // A plain bearer token is not an OAuth login and must not claim the beta.
+        let bearer = demo_client(AuthStyle::Bearer);
+        assert_eq!(bearer.credential().style, AuthStyle::Bearer);
+        let oauth = demo_client(AuthStyle::OAuth);
+        assert_eq!(oauth.credential().style, AuthStyle::OAuth);
+        let key = demo_client(AuthStyle::ApiKey);
+        assert_eq!(key.credential().style, AuthStyle::ApiKey);
+        assert!(key.auth_hint().contains("ANTHROPIC_API_KEY"));
+        assert!(oauth.auth_hint().contains("refresh"));
+        assert!(bearer.auth_hint().contains("ANTHROPIC_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn body_stream_and_thinking_fields() {
+        let mut request = demo_request(false);
+        request.stream = true;
+        request.thinking = Some(8000);
+        let body = request.body();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(body["thinking"]["budget_tokens"], 8000);
+        assert!(body["max_tokens"].as_u64().unwrap() > 8000);
+        assert_eq!(demo_request(false).thinking, None);
+        assert!(demo_request(false).body().get("thinking").is_none());
     }
 
     #[test]

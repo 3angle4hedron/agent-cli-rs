@@ -282,13 +282,25 @@ fn acp_initialize_new_set_model_and_prompt_with_tool_loop() {
     assert!(kinds.contains(&"tool_call".to_string()), "kinds: {kinds:?}");
     assert!(kinds.contains(&"tool_call_update".to_string()), "kinds: {kinds:?}");
     assert!(message_text(&notifications).contains("ACP finished: acp-ran"));
+    // Streaming surfaces the answer as several agent_message_chunk updates.
+    let chunk_count = notifications
+        .iter()
+        .filter(|msg| {
+            msg.get("params")
+                .and_then(|params| params.get("update"))
+                .and_then(|update| update.get("sessionUpdate"))
+                .and_then(|kind| kind.as_str())
+                == Some("agent_message_chunk")
+        })
+        .count();
+    assert!(chunk_count >= 2, "expected streamed message chunks, got {chunk_count}");
     assert_eq!(std::fs::read_to_string(ws.cwd.join("out.txt")).unwrap(), "acp-ran\n");
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2, "mock requests: {}", requests.len());
     assert_eq!(requests[0].body["model"], "claude-haiku-5-5");
     assert_eq!(requests[0].body["messages"][0]["content"][0]["text"], "do it");
-    assert_eq!(requests[0].body["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(requests[0].body["tools"].as_array().unwrap().len(), 16);
     assert_eq!(requests[1].body["messages"].as_array().unwrap().len(), 3);
 
     // Legacy session/set_model also works and changes the next prompt's model.
@@ -434,4 +446,87 @@ fn acp_sessions_keep_separate_history() {
     assert_eq!(requests[1].body["messages"].as_array().unwrap().len(), 1);
     assert_eq!(requests[1].body["messages"][0]["content"][0]["text"], "second prompt");
     proc.finish();
+}
+
+fn example_binary(name: &str) -> std::path::PathBuf {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Walk up from the test executable to the cargo target dir and look in its
+    // `examples/` directory: the test binary sits in target/<profile>/deps or
+    // target/<profile>/build/<crate>/<hash>/out depending on the cargo layout.
+    let mut dir = std::env::current_exe().expect("test exe path");
+    for _ in 0..8 {
+        if !dir.pop() {
+            break;
+        }
+        let mut candidate = dir.join("examples").join(name);
+        if cfg!(windows) {
+            candidate.set_extension("exe");
+        }
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--locked", "--example", name])
+        .current_dir(&manifest)
+        .status()
+        .expect("run cargo build --example");
+    assert!(status.success(), "cargo build --example {name} failed");
+    let mut built = manifest.join("target").join("debug").join("examples").join(name);
+    if cfg!(windows) {
+        built.set_extension("exe");
+    }
+    assert!(built.is_file(), "built example {name} missing at {}", built.display());
+    built
+}
+
+#[test]
+fn acp_mcp_servers_are_passed_through() {
+    let ws = Workspace::new("mcp");
+    let binary = example_binary("mock_mcp");
+    assert!(binary.is_file(), "examples/mock_mcp missing at {}", binary.display());
+    let server = MockServer::start(vec![
+        mock::tool_use_response(&[("toolu_a1", "mcp__mock__echo", json!({"message": "acp mcp"}))]),
+        mock::text_response("acp mcp done"),
+    ])
+    .unwrap();
+    let mut proc = AcpProc::spawn(&ws, &server.url);
+    proc.initialize();
+    let (response, _) = proc.request(
+        "session/new",
+        json!({
+            "cwd": ws.cwd.to_string_lossy(),
+            "mcpServers": [{
+                "name": "mock",
+                "command": binary.to_string_lossy(),
+                "args": [],
+                "env": []
+            }]
+        }),
+    );
+    assert!(response.get("error").is_none(), "session/new error: {response}");
+    let session_id = response["result"]["sessionId"].as_str().unwrap().to_string();
+    let (prompt, notifications) = proc.request(
+        "session/prompt",
+        json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "use the mcp tool"}]}),
+    );
+    assert!(prompt.get("error").is_none(), "prompt error: {prompt}");
+    assert_eq!(prompt["result"]["stopReason"], "end_turn");
+    assert!(message_text(&notifications).contains("acp mcp done"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "stderr?");
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().any(|tool| tool["name"] == "mcp__mock__echo"),
+        "tools: {tools:?}"
+    );
+    let blocks: Vec<Value> = requests[1].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|msg| msg["content"].as_array().cloned().unwrap_or_default())
+        .filter(|block| block["type"] == "tool_result")
+        .collect();
+    assert_eq!(blocks[0]["content"], "echo: acp mcp");
+    assert_eq!(proc.finish().code(), Some(0));
 }

@@ -3,18 +3,22 @@
 
 use crate::agents::AgentDef;
 use crate::api::{self, Client, MessageRequest, DEFAULT_MAX_TOKENS};
-use crate::commands::Command;
+use crate::commands::{self, Command};
 use crate::config::{self, Settings};
 use crate::cost::{self, CostTotals};
 use crate::hooks;
+use crate::mcp::McpHub;
+use crate::output_style::OutputStyle;
 use crate::permission::{self, Decision, PermissionMode, Rules, ToolKind};
 use crate::prompt::{self, PromptParts};
 use crate::session::{self, Conversation, SessionStore};
 use crate::skills::Skill;
+use crate::sse;
 use crate::tools::{self, ToolOutcome, ToolState};
 use crate::types::{Block, Msg, Role, Usage};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Default cap on model calls per user turn when `--max-turns` is not given.
@@ -70,6 +74,51 @@ pub struct AgentRuntime {
     pub auto_allow_asks: bool,
     /// Optional cancellation flag checked between model and tool steps (ACP session/cancel).
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Output style applied to the system prompt.
+    pub output_style: OutputStyle,
+    /// Extended thinking budget in tokens, when enabled.
+    pub thinking: Option<u32>,
+    /// Stream responses with SSE (default true; `--no-stream` turns it off).
+    pub stream: bool,
+    /// Connected MCP servers, when any.
+    pub mcp: Option<Arc<McpHub>>,
+}
+
+/// Minimum extended-thinking budget accepted by the Messages API.
+pub const MIN_THINKING_BUDGET: u32 = 1024;
+/// Maximum extended-thinking budget this CLI will request.
+pub const MAX_THINKING_BUDGET: u32 = 64_000;
+
+/// True when the model is known to accept the extended-thinking parameter.
+/// Haiku models are excluded; any other id is allowed through.
+pub fn model_supports_thinking(model: &str) -> bool {
+    !model.to_ascii_lowercase().contains("haiku")
+}
+
+/// Resolve a requested thinking budget: clamped to the API range, dropped
+/// with an explanatory note for models that do not take the parameter.
+pub fn resolve_thinking(model: &str, requested: Option<u32>) -> (Option<u32>, Option<String>) {
+    let Some(value) = requested else {
+        return (None, None);
+    };
+    if value == 0 {
+        return (None, None);
+    }
+    if !model_supports_thinking(model) {
+        return (
+            None,
+            Some(format!(
+                "extended thinking is not enabled for {model}; the budget {value} was ignored"
+            )),
+        );
+    }
+    let budget = value.clamp(MIN_THINKING_BUDGET, MAX_THINKING_BUDGET);
+    let note = if budget != value {
+        Some(format!("thinking budget {value} clamped to {budget}"))
+    } else {
+        None
+    };
+    (Some(budget), note)
 }
 
 impl AgentRuntime {
@@ -87,6 +136,11 @@ impl AgentRuntime {
                 .collect()
         } else {
             Vec::new()
+        };
+        let style_prompt = if self.output_style.prompt.trim().is_empty() {
+            None
+        } else {
+            Some(self.output_style.prompt.clone())
         };
         let parts = PromptParts {
             cwd: self.cwd.display().to_string(),
@@ -107,6 +161,8 @@ impl AgentRuntime {
                 .collect(),
             agents,
             agent_prompt: self.agent_prompt.clone(),
+            style_prompt,
+            style_replace_core: !self.output_style.keep_core,
         };
         prompt::build(&parts)
     }
@@ -114,6 +170,13 @@ impl AgentRuntime {
     /// A client bound to the current model, if credentials exist.
     pub fn bound_client(&self) -> Option<Client> {
         self.client.as_ref().map(|c| c.with_model(&self.model))
+    }
+
+    /// Tool definitions sent to the model: built-ins plus connected MCP
+    /// tools, filtered by `allowed_tools`.
+    pub fn tool_specs(&self) -> Vec<Value> {
+        let extra: Vec<Value> = self.mcp.as_ref().map(|hub| hub.tool_specs()).unwrap_or_default();
+        tools::tool_specs_with(self.allowed_tools.as_deref(), &extra)
     }
 }
 
@@ -123,10 +186,17 @@ pub trait Sink {
     fn on_tool_start(&mut self, name: &str, input: &Value);
     /// A tool call finished.
     fn on_tool_end(&mut self, name: &str, outcome: &ToolOutcome);
-    /// An assistant text block arrived.
+    /// An assistant text block arrived (non-streaming path).
     fn on_text(&mut self, text: &str);
     /// A miscellaneous note (hook output, warnings).
     fn on_note(&mut self, text: &str);
+    /// A streamed text delta arrived. Sinks that ignore deltas get nothing
+    /// extra; streaming turns call this instead of [`Sink::on_text`].
+    fn on_text_delta(&mut self, _text: &str) {}
+    /// The streamed text of one assistant message ended.
+    fn on_text_end(&mut self) {}
+    /// A streamed extended-thinking delta arrived.
+    fn on_thinking_delta(&mut self, _text: &str) {}
 }
 
 /// Sink that discards everything (used for JSON output and subagents).
@@ -147,6 +217,8 @@ pub struct TextSink {
     pub show_text: bool,
     /// Print tool progress lines to stderr.
     pub show_tools: bool,
+    /// True while a streamed message is being written (so no newline got lost).
+    streamed: bool,
 }
 
 impl TextSink {
@@ -155,6 +227,7 @@ impl TextSink {
         TextSink {
             show_text: true,
             show_tools: true,
+            streamed: false,
         }
     }
 
@@ -163,6 +236,7 @@ impl TextSink {
         TextSink {
             show_text: true,
             show_tools: true,
+            streamed: false,
         }
     }
 }
@@ -199,6 +273,24 @@ impl Sink for TextSink {
 
     fn on_note(&mut self, text: &str) {
         eprintln!("note: {text}");
+    }
+
+    fn on_text_delta(&mut self, text: &str) {
+        if !self.show_text || text.is_empty() {
+            return;
+        }
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(text.as_bytes());
+        let _ = out.flush();
+        self.streamed = true;
+    }
+
+    fn on_text_end(&mut self) {
+        if self.streamed {
+            println!();
+            self.streamed = false;
+        }
     }
 }
 
@@ -392,20 +484,36 @@ fn post_tool_hook(
 
 fn subagent_allowed_tools(rt: &AgentRuntime, agent: Option<&AgentDef>) -> Option<Vec<String>> {
     // The subagent runs at depth `rt.spawn_depth + 1`; it may not spawn a
-    // further subagent when that would reach MAX_SPAWN_DEPTH.
+    // further subagent when that would reach MAX_SPAWN_DEPTH. A parent tool
+    // restriction (command allowed-tools or a parent subagent) always
+    // narrows the child's set.
     let depth_exceeded = rt.spawn_depth + 2 >= MAX_SPAWN_DEPTH;
-    let base: Vec<String> = match agent.and_then(|a| a.tool_names()) {
-        Some(names) => names,
-        None => tools::TOOL_NAMES.iter().map(|n| n.to_string()).collect(),
+    let agent_names = agent.and_then(|a| a.tool_names());
+    let drop_task = |names: Vec<String>| -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|name| !depth_exceeded || name != "Task")
+            .collect()
     };
-    let filtered: Vec<String> = base
-        .into_iter()
-        .filter(|name| !depth_exceeded || name != "Task")
-        .collect();
-    if rt.allowed_tools.is_none() && !depth_exceeded && agent.and_then(|a| a.tool_names()).is_none() {
-        return None;
+    match (agent_names, &rt.allowed_tools) {
+        (Some(names), Some(parent)) => Some(
+            drop_task(names)
+                .into_iter()
+                .filter(|name| tools::allowed_by(parent, name))
+                .collect(),
+        ),
+        (Some(names), None) => Some(drop_task(names)),
+        (None, Some(parent)) => Some(drop_task(parent.clone())),
+        (None, None) => {
+            if depth_exceeded {
+                Some(drop_task(
+                    tools::TOOL_NAMES.iter().map(|name| name.to_string()).collect(),
+                ))
+            } else {
+                None
+            }
+        }
     }
-    Some(filtered)
 }
 
 fn run_subagent(rt: &AgentRuntime, input: &Value, sink: &mut dyn Sink) -> ToolOutcome {
@@ -462,7 +570,10 @@ fn run_subagent(rt: &AgentRuntime, input: &Value, sink: &mut dyn Sink) -> ToolOu
     ));
 
     let mut conv = Conversation::ephemeral();
-    let mut state = ToolState::default();
+    let mut state = ToolState {
+        mcp: rt.mcp.clone(),
+        ..ToolState::default()
+    };
     let mut inner_sink = SilentSink;
     match run_turn(&sub, &mut conv, &mut state, &prompt_text, &mut inner_sink) {
         Ok(outcome) => {
@@ -485,6 +596,60 @@ fn run_subagent(rt: &AgentRuntime, input: &Value, sink: &mut dyn Sink) -> ToolOu
     }
 }
 
+/// Sink that appends subagent notes to a progress buffer (background tasks).
+struct ProgressSink {
+    buffer: Arc<std::sync::Mutex<String>>,
+}
+
+impl Sink for ProgressSink {
+    fn on_tool_start(&mut self, _name: &str, _input: &Value) {}
+    fn on_tool_end(&mut self, _name: &str, _outcome: &ToolOutcome) {}
+    fn on_text(&mut self, _text: &str) {}
+    fn on_note(&mut self, text: &str) {
+        if let Ok(mut buffer) = self.buffer.lock() {
+            if !buffer.is_empty() && !buffer.ends_with('\n') {
+                buffer.push('\n');
+            }
+            buffer.push_str(&format!("note: {text}\n"));
+        }
+    }
+}
+
+/// Start a Task call on a background thread when `run_in_background` is true.
+fn spawn_background_task(rt: &AgentRuntime, state: &ToolState, input: &Value, sink: &mut dyn Sink) -> ToolOutcome {
+    let has_prompt = input
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .map(|p| !p.trim().is_empty())
+        .unwrap_or(false);
+    if !has_prompt {
+        return ToolOutcome::err("missing required string argument 'prompt'");
+    }
+    if rt.spawn_depth + 1 >= MAX_SPAWN_DEPTH {
+        return ToolOutcome::err(format!(
+            "subagent nesting limit reached (depth {}); finish the work directly",
+            rt.spawn_depth
+        ));
+    }
+    let label = input
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or("background task")
+        .to_string();
+    let rt_clone = rt.clone();
+    let input_clone = input.clone();
+    let id = state.background.start(label.clone(), move |buffer| {
+        let mut progress = ProgressSink { buffer };
+        run_subagent(&rt_clone, &input_clone, &mut progress)
+    });
+    sink.on_note(&format!("Task: started background task {id} ({label})"));
+    ToolOutcome::ok(format!(
+        "Background task {id} started ({label}). Continue other work, then read it with TaskOutput (task_id: \"{id}\") or list tasks with TaskList."
+    ))
+}
+
 fn execute_call(
     rt: &AgentRuntime,
     state: &mut ToolState,
@@ -493,9 +658,49 @@ fn execute_call(
     sink: &mut dyn Sink,
 ) -> ToolOutcome {
     if name == "Task" {
+        if input
+            .get("run_in_background")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return spawn_background_task(rt, state, input, sink);
+        }
         return run_subagent(rt, input, sink);
     }
     tools::dispatch(name, input, state, &rt.cwd, &rt.home, &rt.skills)
+}
+
+/// Apply a custom command's frontmatter overrides for one turn: `model`
+/// switches the model used for the request and `allowed-tools` narrows the
+/// tool set (intersected with any existing restriction).
+pub fn apply_expansion(rt: &AgentRuntime, expansion: &commands::Expansion) -> AgentRuntime {
+    let mut next = rt.clone();
+    if let Some(model) = &expansion.model {
+        if !model.trim().is_empty() {
+            next.model = api::resolve_model(Some(model));
+        }
+    }
+    if let Some(list) = &expansion.allowed_tools {
+        let names: Vec<String> = list
+            .iter()
+            .map(|item| match item.find('(') {
+                Some(index) => item[..index].trim().to_string(),
+                None => item.trim().to_string(),
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !names.is_empty() {
+            next.allowed_tools = Some(match &rt.allowed_tools {
+                Some(existing) => existing
+                    .iter()
+                    .filter(|name| tools::allowed_by(&names, name))
+                    .cloned()
+                    .collect(),
+                None => names,
+            });
+        }
+    }
+    next
 }
 
 /// Run one user turn: send the prompt, execute tool calls until the model
@@ -546,12 +751,25 @@ pub fn run_turn(
             max_tokens: DEFAULT_MAX_TOKENS,
             system: rt.system_prompt(),
             messages: conv.messages.clone(),
-            tools: tools::tool_specs_filtered(rt.allowed_tools.as_deref()),
+            tools: rt.tool_specs(),
             cache: true,
+            stream: rt.stream,
+            thinking: rt.thinking,
         };
-        let response = match client.send(&request) {
-            Ok(response) => response,
-            Err(err) => return Err(format!("{err}")),
+        let response = if rt.stream {
+            let mut on_delta = |delta: sse::Delta<'_>| match delta {
+                sse::Delta::Text(text) => sink.on_text_delta(text),
+                sse::Delta::Thinking(text) => sink.on_thinking_delta(text),
+            };
+            match client.send_streaming(&request, &mut on_delta) {
+                Ok(response) => response,
+                Err(err) => return Err(format!("{err}")),
+            }
+        } else {
+            match client.send(&request) {
+                Ok(response) => response,
+                Err(err) => return Err(format!("{err}")),
+            }
         };
         turns += 1;
         usage_total.add(&response.usage);
@@ -569,7 +787,12 @@ pub fn run_turn(
             sink.on_note(&format!("warning: cannot write transcript: {err}"));
         }
         if !text.trim().is_empty() {
-            sink.on_text(&text);
+            if rt.stream {
+                // Deltas were already surfaced as they arrived.
+                sink.on_text_end();
+            } else {
+                sink.on_text(&text);
+            }
             last_text = text.clone();
         }
         let calls: Vec<(String, String, Value)> = response
@@ -599,6 +822,15 @@ pub fn run_turn(
             if cancelled_now {
                 results[index] = Some(ToolOutcome::err("cancelled by client"));
                 continue;
+            }
+            if let Some(allowed) = &rt.allowed_tools {
+                if !tools::allowed_by(allowed, name) {
+                    results[index] = Some(ToolOutcome::err(format!(
+                        "Permission denied: tool '{name}' is not allowed for this turn (allowed: {}).",
+                        allowed.join(", ")
+                    )));
+                    continue;
+                }
             }
             let target = tools::permission_target(name, input, &rt.cwd, &rt.home);
             let decision = permission::evaluate(rt.mode, &rt.rules, name, &target, &rt.cwd, &rt.home);
@@ -673,6 +905,7 @@ pub fn run_turn(
                         read_files: state.read_files.clone(),
                         todos: Vec::new(),
                         edits: 0,
+                        ..ToolState::default()
                     };
                     let cwd = rt.cwd.clone();
                     let home = rt.home.clone();
@@ -849,6 +1082,8 @@ fn summarize_with_model(rt: &AgentRuntime, transcript: &str) -> Option<String> {
         messages: vec![Msg::user_text(format!("Transcript to compress:\n\n{transcript}"))],
         tools: Vec::new(),
         cache: true,
+        stream: false,
+        thinking: None,
     };
     match client.send(&request) {
         Ok(response) => {
@@ -907,6 +1142,85 @@ pub fn conversation_totals(conv: &Conversation) -> CostTotals {
 /// One-line cost estimate for /cost and the JSON result.
 pub fn cost_line(conv: &Conversation, model: &str) -> String {
     cost::summary_line(&conversation_totals(conv), model)
+}
+
+/// Render a conversation as a Markdown transcript (used by `/export`).
+///
+/// The document has a small header with the session metadata, then one
+/// section per message: text, tool calls (JSON), tool results and thinking
+/// blocks (collapsed). Tool output is capped at 6000 characters per block so
+/// the export stays readable.
+pub fn export_markdown(conv: &Conversation) -> String {
+    let usage = &conv.usage;
+    let mut out = String::new();
+    out.push_str("# claude-code-rs transcript\n\n");
+    out.push_str(&format!("- Session: `{}`\n", conv.session_id));
+    out.push_str(&format!("- Model: `{}`\n", conv.model()));
+    if let Some(path) = &conv.transcript_path {
+        out.push_str(&format!("- Transcript: `{}`\n", path.display()));
+    }
+    out.push_str(&format!("- Messages: {}\n", conv.messages.len()));
+    out.push_str(&format!("- Requests: {}\n", conv.requests));
+    out.push_str(&format!(
+        "- Tokens: {} input ({} cache write, {} cache read), {} output\n",
+        usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens, usage.output_tokens
+    ));
+    out.push_str("\n---\n");
+    for (index, msg) in conv.messages.iter().enumerate() {
+        let title = match msg.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+        };
+        out.push_str(&format!("\n## {}. {title}\n\n", index + 1));
+        for block in &msg.content {
+            match block {
+                Block::Text { text, .. } => {
+                    out.push_str(text.trim_end());
+                    out.push_str("\n\n");
+                }
+                Block::Thinking { thinking } => {
+                    out.push_str("<details><summary>Thinking</summary>\n\n");
+                    out.push_str(thinking.trim());
+                    out.push_str("\n\n</details>\n\n");
+                }
+                Block::ToolUse { id, name, input, .. } => {
+                    out.push_str(&format!(
+                        "<details><summary>Tool call <code>{name}</code> ({id})</summary>\n\n"
+                    ));
+                    out.push_str("~~~json\n");
+                    let pretty = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
+                    out.push_str(&pretty);
+                    out.push_str("\n~~~\n\n</details>\n\n");
+                }
+                Block::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    out.push_str(&format!(
+                        "**Tool result** `{tool_use_id}` ({})\n\n",
+                        if *is_error { "error" } else { "ok" }
+                    ));
+                    let (body, cut) = {
+                        let max = 6000usize;
+                        if content.chars().count() <= max {
+                            (content.clone(), false)
+                        } else {
+                            (content.chars().take(max).collect::<String>(), true)
+                        }
+                    };
+                    out.push_str("~~~text\n");
+                    out.push_str(body.trim_end());
+                    if cut {
+                        out.push_str("\n... (truncated for export)");
+                    }
+                    out.push_str("\n~~~\n\n");
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A single doctor check.
@@ -1044,6 +1358,58 @@ pub fn doctor_report(rt: &AgentRuntime, conv: &Conversation) -> Vec<DoctorCheck>
         true,
         format!("{} (alias: {})", rt.model, api::resolve_model(Some(&rt.model))),
     );
+    push(
+        "output style",
+        true,
+        format!(
+            "{} ({})",
+            rt.output_style.name,
+            if rt.output_style.builtin { "built-in" } else { "custom" }
+        ),
+    );
+    push(
+        "thinking",
+        true,
+        match rt.thinking {
+            Some(budget) => format!("enabled, budget {budget} tokens"),
+            None => "off (--thinking N enables it where the model supports it)".to_string(),
+        },
+    );
+    push(
+        "streaming",
+        true,
+        if rt.stream {
+            "on (SSE deltas)".to_string()
+        } else {
+            "off (--no-stream: one JSON response)".to_string()
+        },
+    );
+    match &rt.mcp {
+        Some(hub) => {
+            let servers = hub.server_summaries();
+            push(
+                "mcp",
+                !servers.is_empty(),
+                if servers.is_empty() {
+                    "no MCP servers connected".to_string()
+                } else {
+                    format!(
+                        "{} server(s): {}",
+                        servers.len(),
+                        servers
+                            .iter()
+                            .map(|(name, count)| format!("{name} ({count} tool(s))"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+            );
+            for note in hub.notes() {
+                push("mcp note", true, note.clone());
+            }
+        }
+        None => push("mcp", true, "no MCP servers configured".to_string()),
+    }
     let root = config::session_root(&rt.home);
     let store = SessionStore::new(&root, &rt.cwd);
     let sessions = store.list();
@@ -1076,8 +1442,10 @@ pub fn preview_request(rt: &AgentRuntime, conv: &Conversation) -> MessageRequest
         max_tokens: DEFAULT_MAX_TOKENS,
         system: rt.system_prompt(),
         messages: conv.messages.clone(),
-        tools: tools::tool_specs_filtered(rt.allowed_tools.as_deref()),
+        tools: rt.tool_specs(),
         cache: true,
+        stream: rt.stream,
+        thinking: rt.thinking,
     }
 }
 
@@ -1108,6 +1476,42 @@ mod tests {
             hook_block_reason(r#"{"decision":"block"}"#).as_deref(),
             Some("blocked by PreToolUse hook decision")
         );
+    }
+
+    #[test]
+    fn export_markdown_covers_text_tools_and_thinking() {
+        let mut conv = Conversation::ephemeral();
+        conv.log_message(Msg::user_text("hello"), None).unwrap();
+        conv.log_message(
+            Msg::assistant(vec![
+                Block::Thinking {
+                    thinking: "Let me look.".to_string(),
+                },
+                Block::text("Reading the file."),
+                Block::tool_use("toolu_1", "Read", json!({"file_path":"a.txt"})),
+            ]),
+            None,
+        )
+        .unwrap();
+        conv.log_message(
+            Msg {
+                role: Role::User,
+                content: vec![Block::tool_result("toolu_1", "line one\nline two", false)],
+            },
+            None,
+        )
+        .unwrap();
+        let markdown = export_markdown(&conv);
+        assert!(markdown.starts_with("# claude-code-rs transcript"));
+        assert!(markdown.contains("## 1. User"));
+        assert!(markdown.contains("hello"));
+        assert!(markdown.contains("## 2. Assistant"));
+        assert!(markdown.contains("<summary>Thinking</summary>"));
+        assert!(markdown.contains("Reading the file."));
+        assert!(markdown.contains("~~~json"));
+        assert!(markdown.contains("\"file_path\": \"a.txt\""));
+        assert!(markdown.contains("**Tool result** `toolu_1` (ok)"));
+        assert!(markdown.contains("line one\nline two"));
     }
 
     #[test]

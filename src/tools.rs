@@ -1,11 +1,18 @@
 //! Tool implementations: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, LS,
-//! TodoWrite, WebFetch and Skill. (`Task` is implemented in the agent loop
-//! because it needs the model client.)
+//! TodoWrite, TodoRead, WebFetch, WebSearch, Skill, TaskList, TaskOutput and
+//! MCP proxy tools. (`Task` is implemented in the agent loop because it needs
+//! the model client.)
 //!
 //! All file paths accept `~`, absolute paths, or paths relative to the working
 //! directory. Read records which files were read in this session so Edit and
 //! Write refuse to touch an existing file that has not been inspected.
+//!
+//! MCP tools registered as `mcp__<server>__<tool>` are dispatched through
+//! [`crate::mcp::McpHub`]; background subagent tasks are tracked in
+//! [`crate::background::BackgroundTasks`]. Both live on [`ToolState`].
 
+use crate::background::{BackgroundTasks, TaskStatus};
+use crate::mcp::{self, McpHub};
 use crate::permission::expand_spec;
 use crate::skills::{find_skill, Skill};
 use regex::Regex;
@@ -14,6 +21,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Maximum lines Read returns without an explicit limit.
@@ -49,6 +57,10 @@ pub struct ToolState {
     pub todos: Vec<TodoItem>,
     /// Number of file edits applied.
     pub edits: usize,
+    /// Connected MCP servers, when any are configured.
+    pub mcp: Option<Arc<McpHub>>,
+    /// Background subagent task registry.
+    pub background: BackgroundTasks,
 }
 
 /// Result of running one tool.
@@ -78,8 +90,9 @@ impl ToolOutcome {
     }
 }
 
-/// Names of every tool exposed to the model.
-pub const TOOL_NAMES: [&str; 13] = [
+/// Names of every built-in tool exposed to the model. MCP tools are added per
+/// connection as `mcp__<server>__<tool>`.
+pub const TOOL_NAMES: [&str; 16] = [
     "Read",
     "Write",
     "Edit",
@@ -91,9 +104,31 @@ pub const TOOL_NAMES: [&str; 13] = [
     "TodoWrite",
     "Task",
     "WebFetch",
+    "WebSearch",
     "Skill",
     "TodoRead",
+    "TaskList",
+    "TaskOutput",
 ];
+
+/// True when a tool name is allowed by an allow list. Built-in names compare
+/// case-insensitively; an MCP name matches itself or its `mcp__server` prefix
+/// (`mcp__files` allows every `mcp__files__*` tool).
+pub fn allowed_by(list: &[String], name: &str) -> bool {
+    list.iter().any(|item| {
+        let item = item.trim();
+        if item.is_empty() {
+            return false;
+        }
+        if item.eq_ignore_ascii_case(name) {
+            return true;
+        }
+        if item.starts_with(mcp::TOOL_PREFIX) && name.starts_with(&format!("{item}__")) {
+            return true;
+        }
+        false
+    })
+}
 
 fn schema(properties: Value, required: &[&str]) -> Value {
     let mut object = serde_json::Map::new();
@@ -201,11 +236,12 @@ pub fn tool_specs() -> Vec<Value> {
         }),
         json!({
             "name": "Task",
-            "description": "Start a subagent with its own fresh context and tool set. It works on the prompt and returns a summary. Use subagent_type to pick a specialised agent when one is listed.",
+            "description": "Start a subagent with its own fresh context and tool set. It works on the prompt and returns a summary. Use subagent_type to pick a specialised agent when one is listed. Set run_in_background to start it on a thread and return immediately; use TaskList and TaskOutput to read its result later.",
             "input_schema": schema(json!({
                 "description": {"type": "string", "description": "Short 3-6 word task label."},
                 "prompt": {"type": "string", "description": "Full instructions for the subagent."},
-                "subagent_type": {"type": "string", "description": "Name of an agent from the Subagents list, if any."}
+                "subagent_type": {"type": "string", "description": "Name of an agent from the Subagents list, if any."},
+                "run_in_background": {"type": "boolean", "description": "Run the subagent on a background thread instead of waiting for it."}
             }), &["description", "prompt"])
         }),
         json!({
@@ -222,18 +258,42 @@ pub fn tool_specs() -> Vec<Value> {
             }), &["url"])
         }),
         json!({
+            "name": "WebSearch",
+            "description": "Search the web for a query and return titles, URLs and snippets. Needs a search API key (TAVILY_API_KEY or BRAVE_SEARCH_API_KEY); without one the tool explains what is missing.",
+            "input_schema": schema(json!({
+                "query": {"type": "string", "description": "Search query."},
+                "max_results": {"type": "integer", "description": "How many results to return (default 5, max 10)."}
+            }), &["query"])
+        }),
+        json!({
             "name": "Skill",
             "description": "Load the full instructions of a skill listed in the Skills section.",
             "input_schema": schema(json!({
                 "name": {"type": "string"}
             }), &["name"])
         }),
+        json!({
+            "name": "TaskList",
+            "description": "List background tasks started with Task run_in_background=true: id, status, elapsed time and label.",
+            "input_schema": schema(json!({}), &[])
+        }),
+        json!({
+            "name": "TaskOutput",
+            "description": "Read the output of a background task. Use block=true to wait until it finishes, with timeout_ms (default 30000, max 300000).",
+            "input_schema": schema(json!({
+                "task_id": {"type": "string", "description": "Task id from TaskList, e.g. task-1."},
+                "block": {"type": "boolean", "description": "Wait for the task to finish before returning."},
+                "timeout_ms": {"type": "integer", "description": "Maximum wait in milliseconds when block is true."}
+            }), &["task_id"])
+        }),
     ]
 }
 
-/// Tool definitions limited to an allowed name list (`None` means all tools).
-pub fn tool_specs_filtered(allowed: Option<&[String]>) -> Vec<Value> {
-    let specs = tool_specs();
+/// Tool definitions limited to an allowed name list (`None` means all tools),
+/// with extra definitions (MCP tools) appended when allowed.
+pub fn tool_specs_with(allowed: Option<&[String]>, extra: &[Value]) -> Vec<Value> {
+    let mut specs = tool_specs();
+    specs.extend(extra.iter().cloned());
     let Some(allowed) = allowed else {
         return specs;
     };
@@ -241,9 +301,14 @@ pub fn tool_specs_filtered(allowed: Option<&[String]>) -> Vec<Value> {
         .into_iter()
         .filter(|spec| {
             let name = spec.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
+            allowed_by(allowed, name)
         })
         .collect()
+}
+
+/// Tool definitions limited to an allowed name list (`None` means all tools).
+pub fn tool_specs_filtered(allowed: Option<&[String]>) -> Vec<Value> {
+    tool_specs_with(allowed, &[])
 }
 
 fn req_str(input: &Value, key: &str) -> Result<String, String> {
@@ -930,6 +995,228 @@ fn tool_web_fetch(input: &Value) -> ToolOutcome {
     ToolOutcome::ok(out)
 }
 
+fn web_client(connect_secs: u64, total_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .timeout(Duration::from_secs(total_secs))
+        .user_agent(format!("claude-code-rs/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| format!("cannot build HTTP client: {err}"))
+}
+
+fn trim_snippet(text: &str, max: usize) -> String {
+    let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.chars().count() <= max {
+        cleaned
+    } else {
+        let cut: String = cleaned.chars().take(max).collect();
+        format!("{cut}...")
+    }
+}
+
+/// Search through the Tavily API (`TAVILY_API_KEY`).
+pub fn tavily_search(url: &str, key: &str, query: &str, max_results: usize) -> ToolOutcome {
+    let client = match web_client(15, 45) {
+        Ok(client) => client,
+        Err(err) => return ToolOutcome::err(err),
+    };
+    let body = json!({
+        "api_key": key,
+        "query": query,
+        "max_results": max_results,
+        "search_depth": "basic",
+        "include_answer": true,
+    });
+    let response = match client
+        .post(url)
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+    {
+        Ok(response) => response,
+        Err(err) => return ToolOutcome::err(format!("search request failed: {err}")),
+    };
+    let status = response.status();
+    let text = match response.text() {
+        Ok(text) => text,
+        Err(err) => return ToolOutcome::err(format!("cannot read search response: {err}")),
+    };
+    if !status.is_success() {
+        return ToolOutcome::err(format!(
+            "search failed with HTTP {}: {}",
+            status.as_u16(),
+            trim_snippet(&text, 200)
+        ));
+    }
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(err) => return ToolOutcome::err(format!("cannot decode search response: {err}")),
+    };
+    let mut out = format!("Search results for \"{query}\" (Tavily):\n");
+    if let Some(answer) = value
+        .get("answer")
+        .and_then(|v| v.as_str())
+        .filter(|a| !a.trim().is_empty())
+    {
+        out.push_str(&format!("\nAnswer: {}\n", trim_snippet(answer, 600)));
+    }
+    let results = value
+        .get("results")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if results.is_empty() {
+        out.push_str("\nNo results.\n");
+        return ToolOutcome::ok(out);
+    }
+    out.push('\n');
+    for (index, item) in results.iter().enumerate() {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
+        let link = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let snippet = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        out.push_str(&format!(
+            "{}. {title}\n   {link}\n   {}\n",
+            index + 1,
+            trim_snippet(snippet, 400)
+        ));
+    }
+    ToolOutcome::ok(out)
+}
+
+/// Search through the Brave Search API (`BRAVE_SEARCH_API_KEY`).
+pub fn brave_search(url: &str, key: &str, query: &str, max_results: usize) -> ToolOutcome {
+    let client = match web_client(15, 45) {
+        Ok(client) => client,
+        Err(err) => return ToolOutcome::err(err),
+    };
+    let response = match client
+        .get(url)
+        .query(&[("q", query), ("count", &max_results.to_string())])
+        .header("accept", "application/json")
+        .header("x-subscription-token", key)
+        .send()
+    {
+        Ok(response) => response,
+        Err(err) => return ToolOutcome::err(format!("search request failed: {err}")),
+    };
+    let status = response.status();
+    let text = match response.text() {
+        Ok(text) => text,
+        Err(err) => return ToolOutcome::err(format!("cannot read search response: {err}")),
+    };
+    if !status.is_success() {
+        return ToolOutcome::err(format!(
+            "search failed with HTTP {}: {}",
+            status.as_u16(),
+            trim_snippet(&text, 200)
+        ));
+    }
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(err) => return ToolOutcome::err(format!("cannot decode search response: {err}")),
+    };
+    let results = value
+        .get("web")
+        .and_then(|w| w.get("results"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = format!("Search results for \"{query}\" (Brave):\n\n");
+    if results.is_empty() {
+        out.push_str("No results.\n");
+        return ToolOutcome::ok(out);
+    }
+    for (index, item) in results.iter().enumerate() {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
+        let link = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let snippet = item.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        out.push_str(&format!(
+            "{}. {title}\n   {link}\n   {}\n",
+            index + 1,
+            trim_snippet(snippet, 400)
+        ));
+    }
+    ToolOutcome::ok(out)
+}
+
+fn tool_web_search(input: &Value) -> ToolOutcome {
+    let query = match req_str(input, "query") {
+        Ok(value) => value,
+        Err(err) => return ToolOutcome::err(err),
+    };
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return ToolOutcome::err("query must not be empty".to_string());
+    }
+    let max_results = opt_u64(input, "max_results").unwrap_or(5).clamp(1, 10) as usize;
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let base_override = env("CLAUDE_CODE_RS_WEBSEARCH_URL");
+    if let Some(key) = env("TAVILY_API_KEY") {
+        let url = base_override.unwrap_or_else(|| "https://api.tavily.com/search".to_string());
+        return tavily_search(&url, key.trim(), &query, max_results);
+    }
+    if let Some(key) = env("BRAVE_SEARCH_API_KEY") {
+        let url = base_override.unwrap_or_else(|| "https://api.search.brave.com/res/v1/web/search".to_string());
+        return brave_search(&url, key.trim(), &query, max_results);
+    }
+    ToolOutcome::err(
+        "WebSearch is not configured: set TAVILY_API_KEY or BRAVE_SEARCH_API_KEY in the environment and ask again. No request was sent.",
+    )
+}
+
+fn tool_task_list(state: &ToolState) -> ToolOutcome {
+    let tasks = state.background.list();
+    if tasks.is_empty() {
+        return ToolOutcome::ok("No background tasks.".to_string());
+    }
+    let lines: Vec<String> = tasks
+        .iter()
+        .map(|task| {
+            format!(
+                "{}  {}  {:.1}s  {}",
+                task.id,
+                task.status.as_str(),
+                task.elapsed_ms as f64 / 1000.0,
+                task.label
+            )
+        })
+        .collect();
+    ToolOutcome::ok(lines.join("\n"))
+}
+
+fn tool_task_output(input: &Value, state: &ToolState) -> ToolOutcome {
+    let id = match req_str(input, "task_id") {
+        Ok(value) => value.trim().to_string(),
+        Err(err) => return ToolOutcome::err(err),
+    };
+    let block = opt_bool(input, "block");
+    let timeout_ms = opt_u64(input, "timeout_ms").unwrap_or(30_000).clamp(0, 300_000);
+    let snapshot = if block {
+        state.background.wait(&id, timeout_ms)
+    } else {
+        state.background.get(&id)
+    };
+    let Some(snapshot) = snapshot else {
+        return ToolOutcome::err(format!("no background task '{id}'; use TaskList to see the tasks"));
+    };
+    let body = if !snapshot.output.trim().is_empty() {
+        snapshot.output.clone()
+    } else if !snapshot.progress.trim().is_empty() {
+        format!("(still running; progress so far)\n{}", snapshot.progress.trim())
+    } else if snapshot.status == TaskStatus::Running {
+        "(still running; no output yet)".to_string()
+    } else {
+        "(no output)".to_string()
+    };
+    ToolOutcome::ok(format!(
+        "Task {} ({}) {} in {:.1}s\n\n{body}",
+        snapshot.id,
+        snapshot.label,
+        snapshot.status.as_str(),
+        snapshot.elapsed_ms as f64 / 1000.0
+    ))
+}
+
 fn tool_skill(input: &Value, skills: &[Skill]) -> ToolOutcome {
     let name = match req_str(input, "name") {
         Ok(v) => v,
@@ -964,6 +1251,12 @@ pub fn dispatch(
     home: &Path,
     skills: &[Skill],
 ) -> ToolOutcome {
+    if mcp::is_mcp_tool_name(name) {
+        return match &state.mcp {
+            Some(hub) => hub.call_tool(name, input),
+            None => ToolOutcome::err(format!("MCP tool '{name}' was called but no MCP server is connected")),
+        };
+    }
     match name {
         "Read" => tool_read(input, state, cwd, home),
         "Write" => tool_write(input, state, cwd, home),
@@ -976,7 +1269,10 @@ pub fn dispatch(
         "TodoWrite" => tool_todo_write(input, state),
         "TodoRead" => tool_todo_read(state),
         "WebFetch" => tool_web_fetch(input),
+        "WebSearch" => tool_web_search(input),
         "Skill" => tool_skill(input, skills),
+        "TaskList" => tool_task_list(state),
+        "TaskOutput" => tool_task_output(input, state),
         "Task" => ToolOutcome::err("Task is executed by the agent loop, not the tool dispatcher".to_string()),
         other => ToolOutcome::err(format!("unknown tool '{other}'")),
     }
@@ -995,6 +1291,8 @@ pub fn short_input(name: &str, input: &Value) -> String {
         "LS" => input.get("path").and_then(|v| v.as_str()),
         "Task" => input.get("description").and_then(|v| v.as_str()),
         "WebFetch" => input.get("url").and_then(|v| v.as_str()),
+        "WebSearch" => input.get("query").and_then(|v| v.as_str()),
+        "TaskOutput" => input.get("task_id").and_then(|v| v.as_str()),
         "Skill" => input.get("name").and_then(|v| v.as_str()),
         _ => None,
     };

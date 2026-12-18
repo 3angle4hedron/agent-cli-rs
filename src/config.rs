@@ -91,6 +91,12 @@ pub struct Settings {
     /// Default model id or alias.
     #[serde(default)]
     pub model: Option<String>,
+    /// Output style name (`default`, `explanatory`, `concise`, or a custom style).
+    #[serde(default, rename = "outputStyle")]
+    pub output_style: Option<String>,
+    /// Extended thinking budget in tokens (absent or 0 = off).
+    #[serde(default, rename = "thinkingBudget")]
+    pub thinking_budget: Option<u32>,
     /// Permission settings.
     #[serde(default)]
     pub permissions: PermissionsConfig,
@@ -141,6 +147,8 @@ impl Settings {
 
         Settings {
             model: project.model.or(global.model),
+            output_style: project.output_style.or(global.output_style),
+            thinking_budget: project.thinking_budget.or(global.thinking_budget),
             permissions,
             hooks,
             extra,

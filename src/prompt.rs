@@ -73,8 +73,29 @@ pub fn build(parts: &PromptParts) -> String {
         out.push_str(prefix.trim());
         out.push_str("\n\n");
     } else {
-        out.push_str(CORE_PROMPT.trim());
-        out.push_str("\n\n");
+        let style = parts
+            .style_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        match style {
+            Some(style_text) if parts.style_replace_core => {
+                // A custom output style without keep-coding-instructions
+                // replaces the behavioural prompt; session sections follow.
+                out.push_str(style_text);
+                out.push_str("\n\n");
+            }
+            Some(style_text) => {
+                out.push_str(CORE_PROMPT.trim());
+                out.push_str("\n\n# Output style\n");
+                out.push_str(style_text);
+                out.push_str("\n\n");
+            }
+            None => {
+                out.push_str(CORE_PROMPT.trim());
+                out.push_str("\n\n");
+            }
+        }
     }
     out.push_str("# Session\n");
     out.push_str(&format!("- Working directory: {}\n", parts.cwd));
@@ -145,6 +166,11 @@ pub struct PromptParts {
     pub agents: Vec<(String, String)>,
     /// Replaces the core prompt (subagent body, or subagent prompt).
     pub agent_prompt: Option<String>,
+    /// Output-style prompt text (empty or absent for `default`).
+    pub style_prompt: Option<String>,
+    /// When true the style prompt replaces the core prompt instead of being
+    /// appended under an "Output style" heading.
+    pub style_replace_core: bool,
 }
 
 /// Platform string such as `linux x86_64`.
@@ -169,6 +195,8 @@ mod tests {
             skills: vec![("deploy".to_string(), "Deploy the app".to_string())],
             agents: vec![("reviewer".to_string(), "Reviews diffs".to_string())],
             agent_prompt: None,
+            style_prompt: None,
+            style_replace_core: false,
         };
         let prompt = build(&parts);
         assert!(prompt.contains("Working directory: /work/app"));
@@ -178,6 +206,32 @@ mod tests {
         assert!(prompt.contains("- deploy: Deploy the app"));
         assert!(prompt.contains("- reviewer: Reviews diffs"));
         assert!(prompt.contains("Model: claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn output_style_appends_or_replaces_core_prompt() {
+        let base = PromptParts {
+            cwd: "/work".to_string(),
+            model: "m".to_string(),
+            mode: "default".to_string(),
+            ..PromptParts::default()
+        };
+        let mut appended = base.clone();
+        appended.style_prompt = Some("Be very brief.".to_string());
+        let prompt = build(&appended);
+        assert!(prompt.contains("claude-code-rs, an independent coding agent"));
+        assert!(prompt.contains("# Output style\nBe very brief."));
+        assert!(prompt.contains("# Session"));
+
+        let mut replaced = base;
+        replaced.style_prompt = Some("You speak only in short lines.".to_string());
+        replaced.style_replace_core = true;
+        let prompt = build(&replaced);
+        assert!(prompt.starts_with("You speak only in short lines."));
+        assert!(!prompt.contains("# Output style"));
+        assert!(!prompt.contains("an independent coding agent"));
+        assert!(prompt.contains("# Session"));
+        assert!(!prompt.contains("Project memory"));
     }
 
     #[test]

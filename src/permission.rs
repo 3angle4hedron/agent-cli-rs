@@ -90,10 +90,12 @@ pub enum ToolKind {
     Execute,
 }
 
-/// Classify a tool by name. Unknown tools are treated as `Execute` so they ask.
+/// Classify a tool by name. Unknown tools (including MCP tools) are treated as
+/// `Execute` so they ask unless an allow rule names them.
 pub fn tool_kind(tool: &str) -> ToolKind {
     match tool {
-        "Read" | "Glob" | "Grep" | "LS" | "TodoWrite" | "Task" | "WebFetch" | "Skill" => ToolKind::ReadOnly,
+        "Read" | "Glob" | "Grep" | "LS" | "TodoWrite" | "Task" | "WebFetch" | "WebSearch" | "Skill" | "TaskList"
+        | "TaskOutput" => ToolKind::ReadOnly,
         "Write" | "Edit" | "MultiEdit" => ToolKind::Edit,
         _ => ToolKind::Execute,
     }
@@ -160,7 +162,10 @@ impl Rule {
     /// `target` is the tool-specific string: the command for Bash, the path
     /// for file tools, the host for WebFetch, empty otherwise.
     pub fn matches(&self, tool: &str, target: &str, cwd: &Path, home: &Path) -> bool {
-        if !self.tool.eq_ignore_ascii_case(tool) && self.tool != "*" {
+        let mcp_prefix_match = self.tool.starts_with(crate::mcp::TOOL_PREFIX)
+            && tool != self.tool
+            && tool.starts_with(&format!("{}__", self.tool));
+        if !self.tool.eq_ignore_ascii_case(tool) && self.tool != "*" && !mcp_prefix_match {
             return false;
         }
         let Some(spec) = &self.spec else {
@@ -477,5 +482,39 @@ mod tests {
         assert!(matches_host("domain:example.com", "example.com"));
         assert!(matches_host("domain:example.com", "docs.example.com"));
         assert!(!matches_host("domain:example.com", "notexample.com"));
+    }
+
+    #[test]
+    fn mcp_tool_rules_match_exact_and_server_prefix() {
+        let cwd = Path::new("/work");
+        let home = Path::new("/home/u");
+        let exact = Rule::parse("mcp__files__read_file").unwrap();
+        assert!(exact.matches("mcp__files__read_file", "", cwd, home));
+        assert!(!exact.matches("mcp__files__write_file", "", cwd, home));
+        let prefix = Rule::parse("mcp__files").unwrap();
+        assert!(prefix.matches("mcp__files__read_file", "", cwd, home));
+        assert!(!prefix.matches("mcp__files2__read_file", "", cwd, home));
+        assert!(!prefix.matches("Read", "", cwd, home));
+
+        let rules = Rules::from_config(&PermissionsConfig {
+            default_mode: None,
+            allow: vec!["mcp__files".to_string()],
+            deny: vec!["mcp__files__delete".to_string()],
+            additional_directories: vec![],
+        });
+        assert_eq!(
+            evaluate(PermissionMode::Default, &rules, "mcp__files__read_file", "", cwd, home),
+            Decision::Allow
+        );
+        assert!(matches!(
+            evaluate(PermissionMode::Default, &rules, "mcp__files__delete", "", cwd, home),
+            Decision::Deny(_)
+        ));
+        // Without a rule an MCP tool is treated like a command and asks.
+        let empty = Rules::default();
+        assert!(matches!(
+            evaluate(PermissionMode::Default, &empty, "mcp__other__run", "", cwd, home),
+            Decision::Ask(_)
+        ));
     }
 }

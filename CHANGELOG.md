@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+- Streaming SSE responses from the Messages API (text, thinking and tool-input deltas) with a
+  non-stream fallback; usage is merged from `message_start`/`message_delta`.
+- OAuth refresh: an expired `~/.claude/.credentials.json` login is refreshed with its refresh
+  token and written back 0600; refresh failure explains itself.
+- MCP client over stdio: `.mcp.json` / `settings.json` `mcpServers`, `tools/list` → `mcp__<server>__<tool>`
+  in the agent loop, `tools/call`, permission rules on MCP names, tool errors as tool results;
+  ACP `session/new` passes `mcpServers` through.
+- Tools: WebFetch (local HTTP), WebSearch (Tavily / Brave; `CLAUDE_CODE_RS_WEBSEARCH_URL` override),
+  background tasks (`run_in_background`, TaskList/TaskOutput/wait), Skill.
+- Extended thinking (`--thinking <budget>`), output styles (`--output-style`, built-in + custom).
+- Slash commands `/login /config /export /diff /status` added; custom-command frontmatter
+  `allowed-tools` / `model` enforced.
+- Windows target compiles (`cargo check --target x86_64-pc-windows-gnu` in CI).
+- `PARITY.md` — table of what is done / partial / deferred vs Claude Code.
+- Tests: streaming SSE (mock stream), OAuth refresh (mock token endpoint), MCP client (mock stdio
+  server `examples/mock_mcp`), WebFetch, WebSearch, frontmatter enforcement, output styles.
+
 ## 0.2.0
 
 - ACP server mode: `claude-code-rs acp` speaks Agent Client Protocol over stdio (newline-delimited

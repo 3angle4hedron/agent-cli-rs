@@ -23,7 +23,9 @@ use crate::agents;
 use crate::api::{self, Client};
 use crate::commands;
 use crate::config::{self, Settings};
+use crate::mcp::{self, McpHub};
 use crate::memory;
+use crate::output_style::{self, OutputStyle};
 use crate::permission::{PermissionMode, Rules, ToolKind};
 use crate::repl;
 use crate::session::{Conversation, SessionStore};
@@ -92,6 +94,9 @@ struct SessionInner {
     memory_files: Vec<PathBuf>,
     conv: Conversation,
     state: ToolState,
+    mcp: Option<Arc<McpHub>>,
+    output_style: OutputStyle,
+    thinking: Option<u32>,
 }
 
 fn send_message(writer: &SharedWriter, value: &Value) {
@@ -267,6 +272,26 @@ impl Sink for AcpSink {
         }));
     }
 
+    fn on_text_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}
+        }));
+    }
+
+    fn on_thinking_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.update(json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": text}
+        }));
+    }
+
     fn on_note(&mut self, text: &str) {
         self.update(json!({
             "sessionUpdate": "agent_thought_chunk",
@@ -299,6 +324,18 @@ fn session_new(shared: &Shared, params: &Value) -> Result<(String, Value), (i64,
     };
     let model = api::resolve_model(shared.opts.model.as_deref().or(settings.model.as_deref()));
     let model_value = display_model_value(&model);
+    let output_style = output_style::resolve(settings.output_style.as_deref(), &cwd, &shared.config_dir)
+        .map_err(|err| (-32603, err))?;
+    let (thinking, _thinking_note) = agent::resolve_thinking(&model, settings.thinking_budget);
+    let (mcp_configs, mcp_notes) = match params.get("mcpServers") {
+        Some(value) => mcp::configs_from_acp(value),
+        None => mcp::load_configs(&cwd, &shared.config_dir, &shared.home),
+    };
+    let mcp_hub: Option<Arc<McpHub>> = if mcp_configs.is_empty() && mcp_notes.is_empty() {
+        None
+    } else {
+        Some(Arc::new(McpHub::connect_with(mcp_configs, mcp_notes)))
+    };
     let memory = memory::collect_memory(&cwd, &shared.config_dir);
     let commands = commands::load_commands(&cwd, &shared.config_dir);
     let agents = agents::load_agents(&cwd, &shared.config_dir);
@@ -336,7 +373,13 @@ fn session_new(shared: &Shared, params: &Value) -> Result<(String, Value), (i64,
             memory_text: memory.text.clone(),
             memory_files: memory.files.clone(),
             conv,
-            state: ToolState::default(),
+            state: ToolState {
+                mcp: mcp_hub.clone(),
+                ..ToolState::default()
+            },
+            mcp: mcp_hub,
+            output_style,
+            thinking,
         }),
     });
     sessions.insert(id.clone(), handle);
@@ -444,15 +487,23 @@ fn run_prompt(shared: &Arc<Shared>, handle: &Arc<SessionHandle>, prompt: String)
         subagent_name: None,
         auto_allow_asks: true,
         cancel: Some(handle.cancel.clone()),
+        output_style: inner.output_style.clone(),
+        thinking: inner.thinking,
+        stream: true,
+        mcp: inner.mcp.clone(),
     };
-    let expanded = if prompt.trim_start().starts_with('/') {
-        repl::expand_slash(&rt, &prompt).unwrap_or(prompt)
+    let expansion = if prompt.trim_start().starts_with('/') {
+        repl::expand_slash(&rt, &prompt)
     } else {
-        prompt
+        None
+    };
+    let (run_rt, expanded) = match &expansion {
+        Some(expanded) => (agent::apply_expansion(&rt, expanded), expanded.prompt.clone()),
+        None => (rt, prompt),
     };
     let mut sink = AcpSink::new(Arc::clone(&shared.writer), handle.id.clone());
     let SessionInner { conv, state, .. } = &mut *inner;
-    let outcome = agent::run_turn(&rt, conv, state, &expanded, &mut sink).map_err(|err| (-32603, err))?;
+    let outcome = agent::run_turn(&run_rt, conv, state, &expanded, &mut sink).map_err(|err| (-32603, err))?;
     let stop_reason = match outcome.stop {
         StopReason::Complete => "end_turn",
         StopReason::MaxTurns => "max_turn_requests",

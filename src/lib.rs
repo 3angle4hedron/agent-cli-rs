@@ -8,11 +8,11 @@
 //! The crate is organised as a small library plus a thin binary:
 //!
 //! - config, permission, hooks: settings, modes, rules and hooks
-//! - memory, commands, agents, skills: markdown-defined configuration
-//! - api: Anthropic Messages API client with prompt caching
-//! - tools: file, shell and search tools
+//! - memory, commands, agents, skills, output_style: markdown-defined configuration
+//! - api, sse, oauth: Anthropic Messages API client (streaming + non-streaming), OAuth refresh
+//! - tools, mcp, background: file, shell, search and web tools; MCP stdio client; background tasks
 //! - agent: the model/tool loop, subagents and compaction
-//! - session, cost: JSONL transcripts and the cost estimate
+//! - session, cost: JSONL transcripts, markdown export and the cost estimate
 //! - repl, cli: interactive REPL, slash commands and one-shot mode
 //! - mock: local scripted Messages API server for tests and demos
 //!
@@ -27,6 +27,8 @@
 //!     messages: vec![claude_code_rs::types::Msg::user_text("hi")],
 //!     tools: Vec::new(),
 //!     cache: true,
+//!     stream: true,
+//!     thinking: None,
 //! };
 //! assert_eq!(request.model, "claude-sonnet-5-5");
 //! ```
@@ -37,19 +39,24 @@ pub mod acp;
 pub mod agent;
 pub mod agents;
 pub mod api;
+pub mod background;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod cost;
 pub mod frontmatter;
 pub mod hooks;
+pub mod mcp;
 pub mod memory;
 pub mod mock;
+pub mod oauth;
+pub mod output_style;
 pub mod permission;
 pub mod prompt;
 pub mod repl;
 pub mod session;
 pub mod skills;
+pub mod sse;
 pub mod tools;
 pub mod types;
 

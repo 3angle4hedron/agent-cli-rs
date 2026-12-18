@@ -188,9 +188,9 @@ fn full_tool_loop_runs_tools_and_sends_results_back() {
     assert!(!system[0]["text"].as_str().unwrap().contains("notes.txt"));
     assert_eq!(system[0]["cache_control"]["type"], "ephemeral");
     let tools = first.body["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 16);
     assert!(tools.last().unwrap()["cache_control"].is_object());
-    assert!(first.body.get("stream").is_none());
+    assert_eq!(first.body["stream"], true, "agent turns stream by default");
     assert_eq!(first.body["messages"][0]["role"], "user");
     assert_eq!(first.body["messages"][0]["content"][0]["text"], "do it");
     assert_eq!(

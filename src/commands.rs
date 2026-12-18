@@ -76,6 +76,50 @@ impl Command {
     pub fn slash(&self) -> String {
         format!("/{}", self.name)
     }
+
+    /// Tool names from `allowed-tools` without rule specs (`Bash(git:*)` ->
+    /// `Bash`), or `None` when the command does not restrict tools.
+    pub fn allowed_tool_names(&self) -> Option<Vec<String>> {
+        if self.allowed_tools.is_empty() {
+            return None;
+        }
+        Some(
+            self.allowed_tools
+                .iter()
+                .map(|item| match item.find('(') {
+                    Some(index) => item[..index].trim().to_string(),
+                    None => item.trim().to_string(),
+                })
+                .filter(|name| !name.is_empty())
+                .collect(),
+        )
+    }
+
+    /// Expand the command for a run, carrying its frontmatter enforcement:
+    /// `model` overrides the model and `allowed-tools` restricts the tool set
+    /// for this turn.
+    pub fn expansion(&self, args: &str) -> Expansion {
+        Expansion {
+            prompt: self.expand(args),
+            model: self.model.clone(),
+            allowed_tools: self.allowed_tool_names(),
+            source: Some(self.slash()),
+        }
+    }
+}
+
+/// What a slash command or skill expands to, including the frontmatter
+/// overrides that apply to the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    /// Prompt text sent to the model.
+    pub prompt: String,
+    /// Model override from `model:` frontmatter.
+    pub model: Option<String>,
+    /// Tool restriction from `allowed-tools:` frontmatter (names only).
+    pub allowed_tools: Option<Vec<String>>,
+    /// Command that produced it (`/fix`), for notes.
+    pub source: Option<String>,
 }
 
 fn collect(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
@@ -147,6 +191,24 @@ mod tests {
         assert!(!cmd.disable_model_invocation);
         assert_eq!(cmd.expand("src/a.rs 42"), "Fix src/a.rs for issue 42. All: src/a.rs 42");
         assert_eq!(cmd.slash(), "/fix");
+        assert_eq!(
+            cmd.allowed_tool_names(),
+            Some(vec!["Read".to_string(), "Edit".to_string()])
+        );
+        let expansion = cmd.expansion("src/a.rs 42");
+        assert_eq!(expansion.prompt, "Fix src/a.rs for issue 42. All: src/a.rs 42");
+        assert_eq!(expansion.model.as_deref(), Some("haiku"));
+        assert_eq!(
+            expansion.allowed_tools,
+            Some(vec!["Read".to_string(), "Edit".to_string()])
+        );
+        assert_eq!(expansion.source.as_deref(), Some("/fix"));
+
+        let plain = Command::parse("plain", "no frontmatter", PathBuf::from("/x/plain.md"));
+        assert_eq!(plain.allowed_tool_names(), None);
+        let plain_expansion = plain.expansion("x");
+        assert_eq!(plain_expansion.model, None);
+        assert_eq!(plain_expansion.allowed_tools, None);
     }
 
     #[test]
