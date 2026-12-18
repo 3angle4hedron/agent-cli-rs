@@ -2,7 +2,7 @@
 
 ## Author
 
-- **hunterlaidlawwork** — author and maintainer ([@hunterlaidlawwork](https://github.com/hunterlaidlawwork)).
+- **Hermes-cli-rs** — author and maintainer ([@Hermes-cli-rs](https://github.com/Hermes-cli-rs)).
 
 ## AI assistance
 
