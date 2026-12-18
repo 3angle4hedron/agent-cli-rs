@@ -392,10 +392,37 @@ Rust tools that build on each other and on Hermes Agent:
 
 ## Credits
 
+Thank you to everyone whose work this part stands on.
+
+**Upstream and inspiration**
+
+- **Rust, Cargo, clippy and rustfmt** — the Rust Project Developers and contributors (rust-lang.org); everything here is Rust.
+- [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) — the Hermes Agent gateway, CLI, protocol and docs this part plugs into; thank you to Nous Research and every Hermes contributor.
+- [hunterlaidlawwork/hermes-stack](https://github.com/hunterlaidlawwork/hermes-stack) — the umbrella manifest, install order and stack contract this part lives in; thank you, Hunter.
+- **[Anthropic Claude Code](https://docs.anthropic.com/en/docs/claude-code)** — the public documentation and the leaked 2026-03-31 source archive were studied as a read-only reference for CLI behaviour and file formats; the Anthropic Messages API is the backend this client speaks to. Thank you to Anthropic and the Claude Code team.
+
+**Direct dependencies** (`Cargo.toml`; versions from `Cargo.lock`)
+
+| Crate | Version | Used for | Thanks |
+|---|---|---|---|
+| [clap](https://github.com/clap-rs/clap) | 4.6 | argument parsing | the clap-rs contributors |
+| [globset](https://github.com/BurntSushi/ripgrep) | 0.4 | glob matching | Andrew Gallant and the ripgrep contributors |
+| [regex](https://github.com/rust-lang/regex) | 1.13 | pattern matching | Andrew Gallant and the regex contributors |
+| [reqwest](https://github.com/seanmonstar/reqwest) | 0.12 | HTTPS client for the Messages API | Sean McArthur and contributors |
+| [serde](https://github.com/serde-rs/serde) | 1.0 | Serialize/Deserialize derive | Erick Tryzelaar, David Tolnay and contributors |
+| [serde_json](https://github.com/serde-rs/json) | 1.0 | JSON parsing and writing | Erick Tryzelaar, David Tolnay and contributors |
+| [walkdir](https://github.com/BurntSushi/walkdir) | 2.5 | recursive directory walking | Andrew Gallant and contributors |
+
+**Notes**
+
 README presentation (ASCII header, badges, section order) follows the other Hermes stack repos
 (`license-guard-rs`, `claude-ref-rs`). The CLI behaviour and file formats were studied from the
 public Claude Code documentation and the leaked 2026-03-31 source archive as read-only reference;
 all code and prompt text here is original. Built as part of the Hermes Powerkit stack.
+
+**AI-assisted:** Anthropic Claude via the Claude Code CLI (`claude -p`), OpenAI Codex CLI (`codex exec`), and DeepSeek (`deepseek/deepseek-v4.1-flash-1214` via OpenRouter) for delegated parts — run under the ENI/Hermes Agent profile and Hermes Powerkit tooling. Thank you to Anthropic, OpenAI, DeepSeek and Nous Research.
+
+People and roles: [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## License
 
