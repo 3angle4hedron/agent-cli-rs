@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+- ACP server mode: `claude-code-rs acp` speaks Agent Client Protocol over stdio (newline-delimited
+  JSON-RPC 2.0) — `initialize`, `session/new` (advertises `sonnet`, `opus`, `haiku`, `fable` as a
+  `model` config option), `session/prompt` (streams `session/update`: `agent_message_chunk`,
+  `agent_thought_chunk`, `tool_call`, `tool_call_update`; returns `stopReason`), `session/cancel`
+  (cancellation flag checked between model/tool steps), `session/set_config_option` and
+  `session/set_model`. Per-`sessionId` cwd, settings, history, tool state and transcript; drives the
+  same agent loop, tools, permissions and hooks as the CLI. `Ask` decisions auto-allow in ACP
+  sessions (deny rules and plan mode still apply).
+- `fable` model alias → `claude-fable-5-2` alongside `sonnet`/`opus`/`haiku`.
+- ACP integration tests (`tests/acp.rs`): real binary over stdio against the scripted mock —
+  initialize, session/new, model selection, tool loop, deny rule, cancellation, per-session history.
+- Hermes provider plugin (`~/.hermes/plugins/model-providers/claude-code-rs/`, slug
+  `claude-code-rs`, alias `claude-code-rs-cli`) and docs/skill updated for the ACP mode.
+
 ## 0.1.0
 
 First release.

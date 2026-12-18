@@ -60,7 +60,7 @@ fn print_help(rt: &AgentRuntime) {
     println!("  /cost          token counts and the cost estimate");
     println!("  /doctor        environment and configuration checks");
     println!("  /resume [id]   list sessions, or resume one by id prefix");
-    println!("  /model [name]  show or change the model (aliases: sonnet, opus, haiku)");
+    println!("  /model [name]  show or change the model (aliases: sonnet, opus, haiku, fable)");
     println!("  /permissions   show the mode and allow/deny rules");
     println!("  /agents        list subagents");
     println!("  /skills        list skills");
@@ -379,6 +379,8 @@ mod tests {
             agent_prompt: None,
             allowed_tools: None,
             subagent_name: None,
+            auto_allow_asks: false,
+            cancel: None,
         }
     }
 

@@ -29,10 +29,11 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const DEFAULT_MAX_TOKENS: u32 = 8192;
 
 /// Alias table: short name -> current model id.
-pub const MODEL_ALIASES: [(&str, &str); 3] = [
+pub const MODEL_ALIASES: [(&str, &str); 4] = [
     ("opus", "claude-opus-5-5"),
     ("sonnet", "claude-sonnet-5-5"),
     ("haiku", "claude-haiku-5-5"),
+    ("fable", "claude-fable-5-2"),
 ];
 
 /// Resolve a model alias, returning the id it stands for.
@@ -439,6 +440,7 @@ mod tests {
         assert_eq!(resolve_model(Some("sonnet")), "claude-sonnet-5-5");
         assert_eq!(resolve_model(Some("opus")), "claude-opus-5-5");
         assert_eq!(resolve_model(Some("haiku")), "claude-haiku-5-5");
+        assert_eq!(resolve_model(Some("fable")), "claude-fable-5-2");
         assert_eq!(resolve_model(Some("SONNET")), "claude-sonnet-5-5");
         assert_eq!(resolve_model(Some("custom-model-1")), "custom-model-1");
         assert_eq!(resolve_model(None), DEFAULT_MODEL);

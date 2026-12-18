@@ -13,7 +13,7 @@ use crate::repl;
 use crate::session::{self, Conversation, SessionStore};
 use crate::skills;
 use crate::tools::ToolState;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -27,6 +27,23 @@ pub enum OutputFormat {
     Json,
 }
 
+/// Subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum Commands {
+    /// Run as an ACP (Agent Client Protocol) agent server over stdio.
+    Acp {
+        /// Model id or alias (sonnet, opus, haiku, fable).
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
+        /// Permission mode for ACP sessions.
+        #[arg(long = "permission-mode", value_name = "MODE", value_enum)]
+        permission_mode: Option<PermissionMode>,
+        /// Cap on model calls per session/prompt turn.
+        #[arg(long = "max-turns", value_name = "N")]
+        max_turns: Option<u32>,
+    },
+}
+
 /// Command-line arguments.
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -34,13 +51,14 @@ pub enum OutputFormat {
     version,
     about = "Clean-room Claude Code-style agentic coding CLI (independent Rust implementation)",
     long_about = None,
-    after_help = "EXAMPLES:\n  claude-code-rs                        start the interactive REPL\n  claude-code-rs -p 'fix the tests'     one-shot: print the answer and exit\n  claude-code-rs -p 'list files' --output-format json\n  claude-code-rs --resume <id>          continue a stored session\n  claude-code-rs --continue             continue the newest session in this directory\n\nCREDENTIALS:\n  ANTHROPIC_API_KEY, or the existing Claude Code login in ~/.claude/.credentials.json.\n  CLAUDE_CODE_RS_BASE_URL overrides the API base URL (used by tests and the demo)."
+    args_conflicts_with_subcommands = true,
+    after_help = "EXAMPLES:\n  claude-code-rs                        start the interactive REPL\n  claude-code-rs -p 'fix the tests'     one-shot: print the answer and exit\n  claude-code-rs -p 'list files' --output-format json\n  claude-code-rs --resume <id>          continue a stored session\n  claude-code-rs --continue             continue the newest session in this directory\n  claude-code-rs acp                    run the ACP agent server over stdio (for Hermes and other ACP clients)\n\nCREDENTIALS:\n  ANTHROPIC_API_KEY, or the existing Claude Code login in ~/.claude/.credentials.json.\n  CLAUDE_CODE_RS_BASE_URL overrides the API base URL (used by tests and the demo)."
 )]
 pub struct Args {
     /// One-shot: print the answer and exit instead of starting the REPL.
     #[arg(short = 'p', long = "print")]
     pub print: bool,
-    /// Model id or alias (sonnet, opus, haiku).
+    /// Model id or alias (sonnet, opus, haiku, fable).
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
     /// Permission mode.
@@ -65,6 +83,9 @@ pub struct Args {
     /// a terminal it is sent first and the REPL continues.
     #[arg(value_name = "PROMPT")]
     pub prompt: Vec<String>,
+    /// Subcommand (`acp` starts the ACP server).
+    #[command(subcommand)]
+    pub command: Option<Commands>,
 }
 
 /// Where the run ended up.
@@ -95,6 +116,7 @@ fn print_json_result(conv: &Conversation, rt: &AgentRuntime, outcome: &TurnOutco
     let subtype = match outcome.stop {
         StopReason::Complete => "success",
         StopReason::MaxTurns => "error_max_turns",
+        StopReason::Cancelled => "cancelled",
     };
     let value = json!({
         "type": "result",
@@ -121,6 +143,18 @@ fn print_json_result(conv: &Conversation, rt: &AgentRuntime, outcome: &TurnOutco
 
 /// Run the CLI with parsed arguments.
 pub fn run_with(args: Args) -> Result<i32, String> {
+    if let Some(Commands::Acp {
+        model,
+        permission_mode,
+        max_turns,
+    }) = args.command.clone()
+    {
+        return crate::acp::serve(crate::acp::AcpOptions {
+            model,
+            permission_mode,
+            max_turns,
+        });
+    }
     let cwd = resolve_cwd(args.cwd.as_ref())?;
     let home = config::home_dir()?;
     let config_dir = config::claude_config_dir(&home);
@@ -220,6 +254,8 @@ pub fn run_with(args: Args) -> Result<i32, String> {
         agent_prompt: None,
         allowed_tools: None,
         subagent_name: None,
+        auto_allow_asks: false,
+        cancel: None,
     };
     let mut state = ToolState::default();
 
@@ -268,7 +304,7 @@ pub fn run_with(args: Args) -> Result<i32, String> {
             eprintln!("[{}]", agent::cost_line(&conv, &rt.model));
             Ok(match outcome.stop {
                 StopReason::Complete => 0,
-                StopReason::MaxTurns => 1,
+                StopReason::MaxTurns | StopReason::Cancelled => 1,
             })
         }
         Mode::Repl => {
@@ -376,5 +412,50 @@ mod tests {
         }
         let err = Args::try_parse_from(["claude-code-rs", "--version"]).unwrap_err();
         assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains("acp"), "help misses the acp subcommand");
+    }
+
+    #[test]
+    fn parses_acp_subcommand() {
+        let args = Args::try_parse_from(["claude-code-rs", "acp"]).unwrap();
+        assert!(args.prompt.is_empty());
+        match args.command {
+            Some(Commands::Acp {
+                model,
+                permission_mode,
+                max_turns,
+            }) => {
+                assert!(model.is_none());
+                assert!(permission_mode.is_none());
+                assert!(max_turns.is_none());
+            }
+            None => panic!("acp subcommand missing"),
+        }
+        let args = Args::try_parse_from([
+            "claude-code-rs",
+            "acp",
+            "--model",
+            "haiku",
+            "--permission-mode",
+            "acceptEdits",
+            "--max-turns",
+            "3",
+        ])
+        .unwrap();
+        match args.command.unwrap() {
+            Commands::Acp {
+                model,
+                permission_mode,
+                max_turns,
+            } => {
+                assert_eq!(model.as_deref(), Some("haiku"));
+                assert_eq!(permission_mode, Some(PermissionMode::AcceptEdits));
+                assert_eq!(max_turns, Some(3));
+            }
+        }
+        assert!(Args::try_parse_from(["claude-code-rs", "-p", "acp-not-subcommand"])
+            .unwrap()
+            .command
+            .is_none());
     }
 }

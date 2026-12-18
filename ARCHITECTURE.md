@@ -19,6 +19,8 @@ main.rs ─► cli.rs ─► config.rs      settings.json (global + project, mer
                           │                 ├─ tools.rs     Read/Write/Edit/MultiEdit/Bash/Glob/Grep/LS/Todo*/WebFetch/Skill
                           │                 └─ prompt.rs    original system prompt + session sections
                           └─ repl.rs     REPL, built-in slash commands, /compact driver, /resume
+
+main.rs ─► cli.rs ─► `acp` subcommand ─► acp.rs   newline JSON-RPC server: sessions map ─► AgentRuntime/run_turn
 ```
 
 `mock.rs` is a small scripted HTTP server (`MockServer`) used by the integration tests,
@@ -43,7 +45,8 @@ implementation.
 | `src/tools.rs` | `tool_specs` / `tool_specs_filtered`, `ToolState` (read files, todos, edit count), `edit_file`, all tool implementations, `dispatch`, `short_input`, `permission_target`. |
 | `src/agent.rs` | `AgentRuntime`, `Sink` (`SilentSink`, `TextSink`), `run_turn`, hook integration, parallel execution via `std::thread::scope`, `run_subagent` (Task), `compact_conversation`, `conversation_totals`, `cost_line`, `doctor_report`. |
 | `src/repl.rs` | `run_repl`, `expand_slash`, all built-in slash commands. |
-| `src/cli.rs` | `Args` (clap), `run_with`, one-shot vs REPL decision, `print_json_result`, exit codes. |
+| `src/cli.rs` | `Args` (clap, including the `acp` subcommand), `run_with`, one-shot vs REPL decision, `print_json_result`, exit codes. |
+| `src/acp.rs` | ACP server over stdio: newline-delimited JSON-RPC dispatch, `initialize`, per-session state (`session/new`, model config, conversation, tool state), `session/prompt` worker threads with `AcpSink` updates, `session/cancel` cancellation flag, `session/set_config_option` / `session/set_model`. |
 | `src/mock.rs` | `MockServer` on 127.0.0.1, request recording (method, path, headers, JSON body), response scripts with optional `__status`, `text_response`, `tool_use_response`, `error_response`. |
 | `src/cost.rs` | Price table, `cost_usd`, `CostTotals`, `summary_line` with the estimate note. |
 | `src/prompt.rs` | Original prompts (`CORE_PROMPT`, `SUBAGENT_PROMPT`, `COMPACT_PROMPT`, `PLAN_NOTE`, `BYPASS_NOTE`) and `build(PromptParts)`. |

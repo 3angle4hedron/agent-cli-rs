@@ -12,7 +12,7 @@
 [![Audit](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/claude-code-rs/audit.yml?branch=main&style=flat-square&label=Audit)](https://github.com/hunterlaidlawwork/claude-code-rs/actions/workflows/audit.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![clean room](https://img.shields.io/badge/clean--room-original%20Rust-6f42c1?style=flat-square)](#clean-room-and-legal-notice)
-[![version](https://img.shields.io/badge/version-0.1.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/claude-code-rs/releases/latest)
+[![version](https://img.shields.io/badge/version-0.2.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/claude-code-rs/releases/latest)
 
 </div>
 
@@ -25,22 +25,26 @@ See [Clean-room and legal notice](#clean-room-and-legal-notice) and [CLEAN-ROOM.
 
 ## What this part is
 
-**What:** Rust CLI `claude-code-rs`: an interactive REPL and a one-shot `-p/--print` mode for an
-agentic coding assistant. Speaks the Anthropic Messages API over HTTPS (non-streaming, with
-prompt-cache breakpoints), runs a tool loop (Read, Write, Edit, MultiEdit, Bash, Glob, Grep, LS,
-TodoWrite/TodoRead, Task subagents, WebFetch, Skill), and enforces permissions (`default`, `plan`,
-`acceptEdits`, `bypassPermissions`, allow/deny rules from settings) plus `PreToolUse` / `PostToolUse`
-/ `Notification` command hooks. Reads `~/.claude/settings.json`, project `.claude/settings.json`,
-the `CLAUDE.md` hierarchy with `@imports`, custom commands, agents and skills. Stores transcripts as
-JSONL in `~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl` with `--resume`, `--continue`
-and `/resume`, and reports a clearly labelled cost **estimate**.
+**What:** Rust CLI `claude-code-rs`: an interactive REPL, a one-shot `-p/--print` mode and an ACP
+(Agent Client Protocol) server (`claude-code-rs acp`) for an agentic coding assistant. Speaks the
+Anthropic Messages API over HTTPS (non-streaming, with prompt-cache breakpoints), runs a tool loop
+(Read, Write, Edit, MultiEdit, Bash, Glob, Grep, LS, TodoWrite/TodoRead, Task subagents, WebFetch,
+Skill), and enforces permissions (`default`, `plan`, `acceptEdits`, `bypassPermissions`, allow/deny
+rules from settings) plus `PreToolUse` / `PostToolUse` / `Notification` command hooks. Reads
+`~/.claude/settings.json`, project `.claude/settings.json`, the `CLAUDE.md` hierarchy with
+`@imports`, custom commands, agents and skills. Stores transcripts as JSONL in
+`~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl` with `--resume`, `--continue` and
+`/resume`, and reports a clearly labelled cost **estimate**.
 **Why:** The Claude Code workflow — terminal agent, markdown-defined commands/agents/skills, memory
 files, permission modes, hooks, resumable sessions — is worth having as our own Rust tool with no
 Anthropic code in it and with session data kept under our own directory.
 **Interfaces:** CLI `claude-code-rs [-p PROMPT] [--model M] [--permission-mode MODE] [--resume ID]
-[--continue] [--cwd DIR] [--max-turns N] [--output-format text|json]`; REPL slash commands `/help
-/clear /compact /cost /doctor /resume /model /permissions /agents /skills /memory /exit`; Hermes
-skill `engineering/claude-code-rs`.
+[--continue] [--cwd DIR] [--max-turns N] [--output-format text|json]`; ACP server `claude-code-rs
+acp` (newline JSON-RPC over stdio: `initialize`, `session/new`, `session/prompt`, `session/cancel`,
+`session/set_config_option`, `session/set_model`); REPL slash commands `/help /clear /compact /cost
+/doctor /resume /model /permissions /agents /skills /memory /exit`; Hermes provider plugin
+`~/.hermes/plugins/model-providers/claude-code-rs/` (slug `claude-code-rs`, alias
+`claude-code-rs-cli`); Hermes skill `engineering/claude-code-rs`.
 **Health:** `claude-code-rs --version && printf '/doctor\n/exit\n' | claude-code-rs`
 **Depends on:** none (network only for the Messages API you point it at) · **Used by:** standalone,
 Hermes skill `engineering/claude-code-rs` · self-description: `stack-part.json`
@@ -113,7 +117,7 @@ tokens: 8123 in (0 cache write, 6144 cache read), 950 out, 4 request(s) · ~$0.0
   (`ANTHROPIC_AUTH_TOKEN`), or the existing Claude Code login in `~/.claude/.credentials.json`
   (`claudeAiOauth.accessToken`, sent with `anthropic-beta: oauth-2025-04-20`).
 - **Model aliases**: `sonnet` → `claude-sonnet-5-5`, `opus` → `claude-opus-5-5`,
-  `haiku` → `claude-haiku-5-5`; any other id is passed through.
+  `haiku` → `claude-haiku-5-5`, `fable` → `claude-fable-5-2`; any other id is passed through.
 - **Prompt caching**: ephemeral breakpoints on the system prompt, the last tool definition and the
   last block of the last message (at most three per request; stripped and rebuilt every call).
 - **Tools**: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, LS, TodoWrite, TodoRead, Task, WebFetch,
@@ -129,6 +133,12 @@ tokens: 8123 in (0 cache write, 6144 cache read), 950 out, 4 request(s) · ~$0.0
 - **Sessions**: append-only JSONL transcripts under `~/.claude-code-rs` (not `~/.claude`),
   `--resume`, `--continue`, `/resume`, `/compact`.
 - **Cost estimate**: token counts plus a price table, always labelled an estimate.
+- **ACP server**: `claude-code-rs acp` speaks the Agent Client Protocol over stdio (newline-delimited
+  JSON-RPC 2.0), so Hermes (OG and Rust Hermes via `model.options`) and other ACP clients can use
+  this CLI as their agent backend. Sessions live per `sessionId`, prompts stream
+  `session/update` notifications (text, thoughts, tool calls), `session/cancel` stops a turn and
+  `session/set_config_option` / `session/set_model` switch models. Uses the same tools, permissions,
+  hooks and transcripts as the REPL.
 
 ## Install
 
@@ -154,6 +164,7 @@ claude-code-rs --model opus --permission-mode acceptEdits
 claude-code-rs --resume 20261218-184911-118874
 claude-code-rs --continue               # newest session for this directory
 claude-code-rs --cwd ~/src/app --max-turns 10 -p "review the error handling"
+claude-code-rs acp                       # ACP agent server over stdio (Hermes provider)
 ```
 
 ### Flags
@@ -161,14 +172,15 @@ claude-code-rs --cwd ~/src/app --max-turns 10 -p "review the error handling"
 | Flag | Meaning |
 |---|---|
 | `-p`, `--print` | One-shot: run the prompt, print the answer, exit. Prompt comes from the positional argument or piped stdin. |
-| `--model MODEL` | Model id or alias (`sonnet`, `opus`, `haiku`). Default: `settings.model`, else `claude-sonnet-5-5`. |
+| `--model MODEL` | Model id or alias (`sonnet`, `opus`, `haiku`, `fable`). Default: `settings.model`, else `claude-sonnet-5-5`. |
 | `--permission-mode MODE` | `default`, `plan`, `acceptEdits` or `bypassPermissions`. Default: `settings.permissions.defaultMode`, else `default`. |
 | `--resume ID` | Resume a stored session by exact id, unique id prefix, or `.jsonl` path. |
 | `--continue` | Resume the newest session for the working directory (starts a new one if none). |
 | `--cwd DIR` | Working directory (default: current directory). Canonicalised. |
 | `--max-turns N` | Cap on model calls per user turn. Default 50 (subagents 25, clamped to the parent's cap). |
 | `--output-format text\|json` | Print-mode output. `json` emits one result object on stdout; progress goes to stderr. |
-| `--help`, `--version` | clap help and `claude-code-rs 0.1.0`. |
+| `--help`, `--version` | clap help and `claude-code-rs 0.2.0`. |
+| `acp` | Subcommand: ACP agent server on stdin/stdout (optional `--model`, `--permission-mode`, `--max-turns`). |
 
 A positional prompt without `-p` on a terminal is sent first and the REPL continues. With stdin not
 a terminal and no `-p`, stdin is read as REPL input (so `printf '/help\n/exit\n' | claude-code-rs`
@@ -184,6 +196,34 @@ works). In `--print` mode with no prompt argument, stdin is used as the prompt.
 ```
 
 `subtype` is `success` or `error_max_turns` (exit code 1 when the cap stopped the loop).
+
+### ACP server (Hermes provider)
+
+`claude-code-rs acp` runs an Agent Client Protocol server on stdin/stdout: one JSON-RPC 2.0 object
+per line, no framing headers. Methods:
+
+| Method | Result |
+|---|---|
+| `initialize` | `protocolVersion: 1`, `agentCapabilities`, `agentInfo` (`claude-code-rs`, version). |
+| `session/new` (`cwd`, `mcpServers`) | `{sessionId, configOptions, models}`; advertises `sonnet`, `opus`, `haiku`, `fable` with a `model` select config option. |
+| `session/prompt` (`sessionId`, `prompt:[{type:"text", text}]`) | Streams `session/update` notifications (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`) and returns `{stopReason}`: `end_turn`, `max_turn_requests` or `cancelled`. |
+| `session/cancel` (`sessionId`) | Sets the cancel flag (notification or request); the in-flight turn stops at the next model/tool step and returns `stopReason: cancelled`. |
+| `session/set_config_option` (`sessionId`, `configId:"model"`, `value`) | Changes the session model (alias or id), returns `{configOptions}`. |
+| `session/set_model` (`sessionId`, `modelId`) | Same model change via the pre-v1 method, returns `{}`. |
+
+Each `sessionId` owns its conversation history, tool state and transcript. `cwd` (absolute) becomes
+the working directory; settings, `CLAUDE.md`, commands, agents and skills load for it exactly as in
+the CLI. `mcpServers` is accepted and ignored (no MCP client). In ACP sessions `Ask` permission
+decisions are auto-allowed because the client has no interactive approval prompt here; deny rules,
+plan mode and `--permission-mode` / settings `defaultMode` still apply. File access runs in-process
+through the normal tools, so the server never sends `fs/read_text_file` / `fs/write_text_file`
+requests to the client. Extension hooks from `settings.json` still fire.
+
+Hermes provider plugin: `~/.hermes/plugins/model-providers/claude-code-rs/` registers slug
+`claude-code-rs` (alias `claude-code-rs-cli`), `auth_type: external_process`, base URL
+`acp://claude-code-rs`, command `/home/hunter/.local/bin/claude-code-rs acp`, using the existing
+Claude Code login (`~/.claude/.credentials.json`) or `ANTHROPIC_API_KEY`. Override with
+`CLAUDE_CODE_RS_COMMAND` and `CLAUDE_CODE_RS_ARGS`.
 
 ### Environment
 
@@ -297,7 +337,7 @@ cost and say pricing is unknown.
 
 ```sh
 sh examples/demo.sh          # builds the binary + a Rust mock server, runs the full tool loop
-cargo test --locked          # 65 unit + 20 integration tests + 1 doctest
+cargo test --locked          # unit + integration tests (tool loop, ACP server) + doctest
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --all -- --check
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --document-private-items
@@ -309,9 +349,15 @@ The integration tests (`tests/tool_loop.rs`) start `claude_code_rs::mock::MockSe
 ephemeral localhost port and drive the real binary against it: full tool loop with parallel calls,
 deny/allow rules, non-interactive denial, plan mode, OAuth and API-key headers, hooks (stdin JSON,
 exit 2 blocks, PostToolUse output), resume/continue replay, settings/memory/commands/skills,
-max-turns, subagents, Bash timeout, API errors and missing credentials. No network, no real key.
+max-turns, subagents, Bash timeout, API errors and missing credentials. `tests/acp.rs` spawns the
+real `claude-code-rs acp` binary and speaks newline-delimited JSON-RPC like Hermes' `ACPClient`:
+`initialize`, `session/new`, `session/set_config_option`/`set_model`, `session/prompt` with tool
+calls and streamed updates, deny rules, `session/cancel` and per-session history.
+`tests/hermes_acp_client.rs` additionally drives the binary through Hermes' own
+`agent.acp_client.ACPClient` + provider plugin when a Hermes checkout and plugin are importable
+(skips cleanly otherwise). No network, no real key.
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 Streaming SSE responses; real OAuth refresh (an expired `~/.claude/.credentials.json` token is used
 and a 401 explains how to refresh it); `WebSearch`; MCP and LSP tools; notebook editing; extended

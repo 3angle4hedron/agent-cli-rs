@@ -13,14 +13,15 @@ an Anthropic product and trademark; this project is independent.
 | `claude-code-rs -p` with piped stdin | One-shot using stdin as the prompt. |
 | `claude-code-rs "PROMPT"` (terminal) | Sends the prompt first, then enters the REPL. |
 | `claude-code-rs` with piped stdin | Reads stdin lines as REPL input (slash commands work). |
-| `claude-code-rs --help`, `--version` | clap help; `claude-code-rs 0.1.0`. |
+| `claude-code-rs acp` | ACP (Agent Client Protocol) agent server on stdin/stdout. |
+| `claude-code-rs --help`, `--version` | clap help; `claude-code-rs 0.2.0`. |
 
 ### Flags
 
 | Flag | Values | Default | Notes |
 |---|---|---|---|
 | `-p`, `--print` | flag | off | One-shot mode. Requires a prompt (argument or stdin). |
-| `--model` | alias or id | `settings.model` else `claude-sonnet-5-5` | Aliases: `sonnet`, `opus`, `haiku`. |
+| `--model` | alias or id | `settings.model` else `claude-sonnet-5-5` | Aliases: `sonnet`, `opus`, `haiku`, `fable`. |
 | `--permission-mode` | `default`, `plan`, `acceptEdits`, `bypassPermissions` | `settings.permissions.defaultMode` else `default` | Unknown value is a usage error. |
 | `--resume` | session id, unique prefix, or `.jsonl` path | – | Loads messages and appends to the same transcript. |
 | `--continue` | flag | off | Newest session for this working directory; starts a new one if none. |
@@ -31,12 +32,61 @@ an Anthropic product and trademark; this project is independent.
 
 `--resume` and `--continue` are mutually exclusive in effect: `--resume` wins.
 
+The `acp` subcommand accepts its own `--model`, `--permission-mode` and `--max-turns` overrides for
+the sessions it hosts. It does not use positional prompts, `--resume` or `--continue`.
+
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Turn completed (or REPL exited normally). |
 | 1 | Error: no credentials, API error, bad arguments at runtime, missing prompt for `--print`, or the max-turns cap stopped a print-mode run. |
+
+## ACP server mode
+
+`claude-code-rs acp` serves the Agent Client Protocol over stdin/stdout, one JSON-RPC 2.0 object per
+line (no `Content-Length` framing). Each `sessionId` has its own working directory, settings,
+conversation history, read/todo state and JSONL transcript; sessions share the process.
+
+| Method | Params | Result |
+|---|---|---|
+| `initialize` | `protocolVersion`, `clientCapabilities`, `clientInfo` | `protocolVersion: 1`, `agentCapabilities` (`loadSession: false`, `promptCapabilities: image/audio/embeddedContext false`, `mcpCapabilities` false), `agentInfo {name, title, version}`, `authMethods: []`. |
+| `session/new` | `cwd`, `mcpServers` | `{sessionId, configOptions, models}`. `cwd` must be an absolute existing directory. `configOptions[0]` is `id: "model"`, `category: "model"`, `type: "select"`, `currentValue` (alias when known) and `options` for `sonnet`, `opus`, `haiku`, `fable`. `models.availableModels` lists the same aliases. `mcpServers` is ignored. |
+| `session/set_config_option` | `sessionId`, `configId: "model"`, `value` | Resolves the alias/id under `--model`/settings rules, updates the session model and transcript model, returns `{configOptions}`. |
+| `session/set_model` | `sessionId`, `modelId` | Same change through the pre-v1 method; returns `{}`. |
+| `session/prompt` | `sessionId`, `prompt` (array of `{type:"text", text}`; non-empty text required) | Runs one agent turn with the normal loop (same tools, permissions, hooks, transcript). Streams `session/update` notifications, then returns `{stopReason}`: `end_turn`, `max_turn_requests` (turn cap) or `cancelled`. |
+| `session/cancel` | `sessionId` | Notification (or request): sets the cancel flag. The turn stops before the next model call, marks remaining tool calls in the current batch as `cancelled by client`, keeps the transcript valid and returns `stopReason: cancelled`. An in-flight HTTP request or running tool finishes first. |
+| Anything else | | JSON-RPC error `-32601`. |
+
+Notifications on the server → client channel:
+
+```json
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"...","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"..."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"...","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"..."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"...","update":{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Read(a.txt)","kind":"read","status":"in_progress"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"...","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"..."}}]}}}
+```
+
+- Errors: `-32700` parse, `-32600` invalid request, `-32601` unsupported method, `-32602` bad
+  params/unknown session, `-32000` missing credentials (with a sign-in hint), `-32603` turn failure
+  (API error) or a busy session (one prompt at a time per `sessionId`).
+- Credentials: the same resolution as the CLI (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `~/.claude/.credentials.json`), evaluated when a prompt starts.
+- Permissions: `Ask` decisions are auto-allowed in ACP sessions because the client has no
+  interactive approval channel; deny rules win, plan mode still denies edits/Bash, and
+  `--permission-mode` / `settings.permissions.defaultMode` still pick the mode. Prompts never read
+  stdin (stdin is the JSON-RPC stream).
+- Files: the tools run in-process, so the server does not send `fs/read_text_file`,
+  `fs/write_text_file` or terminal requests to the client.
+- Prompts starting with `/` expand custom commands and skills like `-p` mode.
+- Process exit: stdin EOF ends the server with exit code 0; an in-flight prompt thread is killed.
+
+Hermes provider: plugin `~/.hermes/plugins/model-providers/claude-code-rs/` registers
+`claude-code-rs` (alias `claude-code-rs-cli`), `auth_type: external_process`, base URL
+`acp://claude-code-rs`, process command `/home/hunter/.local/bin/claude-code-rs`, args `["acp"]`,
+models `sonnet`, `opus`, `haiku`, `fable`; env overrides `CLAUDE_CODE_RS_COMMAND` and
+`CLAUDE_CODE_RS_ARGS`. Hermes' `ACPClient` applies a model with `session/set_config_option` when a
+model config option is advertised, else `session/set_model`.
 
 ## Model client
 

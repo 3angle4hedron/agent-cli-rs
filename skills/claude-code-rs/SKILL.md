@@ -1,20 +1,21 @@
 ---
 name: claude-code-rs
-description: "Use when you need a headless coding agent loop or a Claude Code-style terminal agent. Run claude-code-rs."
-version: 0.1.0
+description: "Use when you need a headless coding agent loop, ACP agent server, or Claude Code-style terminal agent. Run claude-code-rs."
+version: 0.2.0
 author: claude-code-rs contributors
 license: MIT
 metadata:
   hermes:
-    tags: [agent, cli, claude-code, rust, tools, permissions, sessions]
+    tags: [agent, cli, claude-code, rust, tools, permissions, sessions, acp, hermes-provider]
 ---
 
 # claude-code-rs
 
-A clean-room, MIT-licensed Rust agentic coding CLI: interactive REPL and `-p/--print` headless mode,
-Anthropic Messages API with prompt caching, the usual file/shell/search tools, permission modes +
-rules, command hooks, `CLAUDE.md` memory, custom commands/agents/skills and JSONL sessions under
-`~/.claude-code-rs`.
+A clean-room, MIT-licensed Rust agentic coding CLI: interactive REPL, `-p/--print` headless mode and
+an ACP (Agent Client Protocol) server (`claude-code-rs acp`), Anthropic Messages API with prompt
+caching, the usual file/shell/search tools, permission modes + rules, command hooks, `CLAUDE.md`
+memory, custom commands/agents/skills and JSONL sessions under `~/.claude-code-rs`. The ACP mode is
+also registered as the Hermes CLI provider `claude-code-rs` (alias `claude-code-rs-cli`).
 
 ## When to use
 
@@ -23,6 +24,9 @@ rules, command hooks, `CLAUDE.md` memory, custom commands/agents/skills and JSON
 - You want Claude Code-style config (`~/.claude/settings.json`, `CLAUDE.md`, `.claude/commands`,
   `.claude/agents`, `.claude/skills`) honoured by a Rust binary.
 - You need a local, offline way to test a tool loop: `examples/demo.sh` and the bundled mock server.
+- You want Hermes (OG Hermes or Rust Hermes) to use our own Rust Claude Code CLI as an agent
+  backend: provider slug `claude-code-rs`, plugin at
+  `~/.hermes/plugins/model-providers/claude-code-rs/`.
 
 ## Install and check
 
@@ -49,6 +53,29 @@ claude-code-rs --continue -p "next step"
   `--permission-mode acceptEdits` or `bypassPermissions`, or allow rules in settings.
 - Credentials: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or the Claude Code login at
   `~/.claude/.credentials.json`. Point at another endpoint with `CLAUDE_CODE_RS_BASE_URL`.
+
+## ACP server (Hermes provider)
+
+```sh
+claude-code-rs acp                         # newline JSON-RPC 2.0 over stdin/stdout
+claude-code-rs acp --model haiku --permission-mode acceptEdits --max-turns 8
+```
+
+- Methods: `initialize`, `session/new` (`{cwd, mcpServers}` → `{sessionId, configOptions, models}`),
+  `session/prompt` (streams `session/update`: `agent_message_chunk`, `agent_thought_chunk`,
+  `tool_call`, `tool_call_update`; returns `{stopReason: end_turn|max_turn_requests|cancelled}`),
+  `session/cancel`, `session/set_config_option` (`configId: "model"`, `value`), `session/set_model`
+  (`modelId`). Models advertised: `sonnet`, `opus`, `haiku`, `fable`.
+- One prompt at a time per `sessionId`; each session keeps its own cwd, history, tool state and
+  transcript. ACP `Ask` permissions auto-allow (deny rules and plan mode still deny); stdin is the
+  protocol, so nothing prompts. File access uses the in-process tools (no client fs requests).
+- In Hermes: pick provider `claude-code-rs` (or `claude-code-rs-cli`), model `sonnet`/`opus`/
+  `haiku`/`fable`. It reads the same Claude Code login (`~/.claude/.credentials.json`) or
+  `ANTHROPIC_API_KEY`. Override the binary with `CLAUDE_CODE_RS_COMMAND` and args with
+  `CLAUDE_CODE_RS_ARGS`.
+- After adding or changing the provider plugin, a running Hermes gateway must restart (or rescan
+  plugins) before `model.options` sees it; a fresh `hermes` process picks it up immediately.
+- Tests: `cargo test --locked --test acp` drives the real binary over stdio against the mock server.
 
 ## REPL
 
@@ -92,6 +119,8 @@ Built-ins: `/help /clear /compact /cost /doctor /resume /model /permissions /age
 ## Sessions and cost
 
 - Transcripts: `~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl` (never `~/.claude`).
+- Model aliases: `sonnet` → `claude-sonnet-5-5`, `opus` → `claude-opus-5-5`, `haiku` →
+  `claude-haiku-5-5`, `fable` → `claude-fable-5-2`; any other id passes through.
 - `/cost`, the print footer and the JSON field give tokens and an USD **estimate** from a list-price
   table; treat it as an estimate, not a bill.
 

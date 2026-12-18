@@ -66,6 +66,10 @@ pub struct AgentRuntime {
     pub allowed_tools: Option<Vec<String>>,
     /// Name of the subagent definition in use, if any.
     pub subagent_name: Option<String>,
+    /// Allow `Ask` permission decisions without a human prompt (ACP sessions).
+    pub auto_allow_asks: bool,
+    /// Optional cancellation flag checked between model and tool steps (ACP session/cancel).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl AgentRuntime {
@@ -214,6 +218,15 @@ pub enum StopReason {
     Complete,
     /// The turn cap was reached first.
     MaxTurns,
+    /// The caller cancelled the turn (ACP `session/cancel`).
+    Cancelled,
+}
+
+fn is_cancelled(rt: &AgentRuntime) -> bool {
+    rt.cancel
+        .as_ref()
+        .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        .unwrap_or(false)
 }
 
 /// What one user turn produced.
@@ -456,6 +469,7 @@ fn run_subagent(rt: &AgentRuntime, input: &Value, sink: &mut dyn Sink) -> ToolOu
             let label = agent.map(|a| a.name.as_str()).unwrap_or("general-purpose");
             let note = match outcome.stop {
                 StopReason::MaxTurns => format!("\n(subagent hit its {}-turn cap)", sub.max_turns),
+                StopReason::Cancelled => "\n(subagent was cancelled)".to_string(),
                 StopReason::Complete => String::new(),
             };
             ToolOutcome::ok(format!(
@@ -509,6 +523,15 @@ pub fn run_turn(
     let max_turns = rt.max_turns.max(1);
 
     loop {
+        if is_cancelled(rt) {
+            return Ok(TurnOutcome {
+                text: last_text,
+                turns,
+                stop: StopReason::Cancelled,
+                tool_calls,
+                usage: usage_total,
+            });
+        }
         if turns >= max_turns {
             return Ok(TurnOutcome {
                 text: last_text,
@@ -532,6 +555,15 @@ pub fn run_turn(
         };
         turns += 1;
         usage_total.add(&response.usage);
+        if is_cancelled(rt) {
+            return Ok(TurnOutcome {
+                text: last_text,
+                turns,
+                stop: StopReason::Cancelled,
+                tool_calls,
+                usage: usage_total,
+            });
+        }
         let text = response.text();
         if let Err(err) = conv.log_message(Msg::assistant(response.content.clone()), Some(&response.usage)) {
             sink.on_note(&format!("warning: cannot write transcript: {err}"));
@@ -562,7 +594,12 @@ pub fn run_turn(
         let mut runnable: Vec<usize> = Vec::new();
 
         // Permission check and PreToolUse hooks, in call order.
+        let cancelled_now = is_cancelled(rt);
         for (index, (_, name, input)) in calls.iter().enumerate() {
+            if cancelled_now {
+                results[index] = Some(ToolOutcome::err("cancelled by client"));
+                continue;
+            }
             let target = tools::permission_target(name, input, &rt.cwd, &rt.home);
             let decision = permission::evaluate(rt.mode, &rt.rules, name, &target, &rt.cwd, &rt.home);
             let allowed = match decision {
@@ -584,6 +621,8 @@ pub fn run_turn(
                             results[index] = Some(ToolOutcome::err(format!("Permission denied by user: {reason}")));
                             false
                         }
+                    } else if rt.auto_allow_asks {
+                        true
                     } else {
                         results[index] = Some(ToolOutcome::err(format!(
                             "Permission denied: {reason}. This session is non-interactive, so nothing could be asked; add an allow rule to settings.json or use --permission-mode acceptEdits|bypassPermissions."
@@ -615,6 +654,13 @@ pub fn run_turn(
         }
 
         let mut parallel_done: Vec<(usize, ToolOutcome)> = Vec::new();
+        if is_cancelled(rt) {
+            for index in runnable {
+                results[index] = Some(ToolOutcome::err("cancelled by client"));
+            }
+            parallel.clear();
+            sequential.clear();
+        }
         if parallel.len() > 1 {
             for index in &parallel {
                 sink.on_tool_start(&calls[*index].1, &calls[*index].2);
@@ -650,6 +696,10 @@ pub fn run_turn(
 
         for index in sequential {
             let (_, name, input) = calls[index].clone();
+            if is_cancelled(rt) {
+                results[index] = Some(ToolOutcome::err("cancelled by client"));
+                continue;
+            }
             sink.on_tool_start(&name, &input);
             let mut outcome = execute_call(rt, state, &name, &input, sink);
             if let Some(post) = post_tool_hook(rt, &conv.session_id, &name, &input, &outcome) {
