@@ -74,9 +74,15 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | [license-guard-rs](https://github.com/hunterlaidlawwork/license-guard-rs) | licence policy check and licence-writing CLI + skill |
 | [host-exec-rs](https://github.com/hunterlaidlawwork/host-exec-rs) | token-gated loopback host-command bridge |
 | [claude-code-rs](https://github.com/hunterlaidlawwork/claude-code-rs) | clean-room Claude Code-style agentic coding CLI |
+| [imgrid-rs](https://github.com/hunterlaidlawwork/imgrid-rs) | image-grid cut/pack and text-to-PNG token savings CLI + skill |
+| [triad-forge-rs](https://github.com/hunterlaidlawwork/triad-forge-rs) | self-authorized security testing (web DAST, SAST sinks, LLM probes, AI-defense adversary) + SARIF and fix queue |
+| [secure-tree-rs](https://github.com/hunterlaidlawwork/secure-tree-rs) | repo inventory, git-bundle backup, restore proof, encrypted single-repo snapshot and GitHub hardening CLI + skill |
+| [ciphersphere-rs](https://github.com/hunterlaidlawwork/ciphersphere-rs) | encrypted messaging core: identities, sealed envelopes, encrypted group state, local blind relay |
+| [ballast-rs](https://github.com/hunterlaidlawwork/ballast-rs) | investor toolkit: measured strategies, portfolio sizing and drift, bootstrap projections, risk quiz, live quotes |
+| [jarvis-vr-rs](https://github.com/hunterlaidlawwork/jarvis-vr-rs) | voice assistant core and VR client protocol hub |
 
 - **How it works together:** [HOW-IT-WORKS.md](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/HOW-IT-WORKS.md)
-- **Stack manifest:** [stack.json](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/stack.json) · stack version `0.1.0` · this part `claude-code-rs` synced from commit `76f5b95`
+- **Stack manifest:** [stack.json](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/stack.json) · stack version `0.1.0` · this part `claude-code-rs` synced from commit `8e66504`
 - **Self-description:** `stack-part.json` · **Canonical excerpt:** [POSITIONING.md](https://github.com/hunterlaidlawwork/hermes-stack/blob/main/POSITIONING.md)
 <!-- STACK:AUTO:END stack -->
 
