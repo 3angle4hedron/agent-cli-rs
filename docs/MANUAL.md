@@ -83,7 +83,7 @@ Notifications on the server → client channel:
 
 Hermes provider: plugin `~/.hermes/plugins/model-providers/claude-code-rs/` registers
 `claude-code-rs` (alias `claude-code-rs-cli`), `auth_type: external_process`, base URL
-`acp://claude-code-rs`, process command `/home/hunter/.local/bin/claude-code-rs`, args `["acp"]`,
+`acp://claude-code-rs`, process command `~/.local/bin/claude-code-rs`, args `["acp"]`,
 models `sonnet`, `opus`, `haiku`, `fable`; env overrides `CLAUDE_CODE_RS_COMMAND` and
 `CLAUDE_CODE_RS_ARGS`. Hermes' `ACPClient` applies a model with `session/set_config_option` when a
 model config option is advertised, else `session/set_model`.

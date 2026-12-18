@@ -23,6 +23,11 @@ contains no Claude Code source code, prompt text, strings or assets. Claude Code
 trademark of Anthropic; this project is not affiliated with, sponsored by or endorsed by Anthropic.
 See [Clean-room and legal notice](#clean-room-and-legal-notice) and [CLEAN-ROOM.md](CLEAN-ROOM.md).
 
+**Metered API — costs money per token.** This CLI calls the Anthropic Messages API directly; every
+request is billed per token against your `ANTHROPIC_API_KEY` (each run prints a clearly labelled cost
+estimate). It avoids per-token charges only if you point it at an existing Claude Code
+subscription/OAuth login (`~/.claude/.credentials.json`) instead.
+
 ## What this part is
 
 **What:** Rust CLI `claude-code-rs`: an interactive REPL, a one-shot `-p/--print` mode and an ACP
@@ -232,7 +237,7 @@ requests to the client. Extension hooks from `settings.json` still fire.
 
 Hermes provider plugin: `~/.hermes/plugins/model-providers/claude-code-rs/` registers slug
 `claude-code-rs` (alias `claude-code-rs-cli`), `auth_type: external_process`, base URL
-`acp://claude-code-rs`, command `/home/hunter/.local/bin/claude-code-rs acp`, using the existing
+`acp://claude-code-rs`, command `~/.local/bin/claude-code-rs acp`, using the existing
 Claude Code login (`~/.claude/.credentials.json`) or `ANTHROPIC_API_KEY`. Override with
 `CLAUDE_CODE_RS_COMMAND` and `CLAUDE_CODE_RS_ARGS`.
 
