@@ -2,6 +2,7 @@
 name: claude-code-rs
 description: "Use when you need a headless coding agent loop or a Claude Code-style terminal agent. Run claude-code-rs."
 version: 0.1.0
+author: claude-code-rs contributors
 license: MIT
 metadata:
   hermes:
