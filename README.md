@@ -10,7 +10,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![CI](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/agent-cli-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/hunterlaidlawwork/agent-cli-rs/actions/workflows/ci.yml)
 [![Audit](https://img.shields.io/github/actions/workflow/status/hunterlaidlawwork/agent-cli-rs/audit.yml?branch=main&style=flat-square&label=Audit)](https://github.com/hunterlaidlawwork/agent-cli-rs/actions/workflows/audit.yml)
-[![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square)](#license)
 [![clean room](https://img.shields.io/badge/clean--room-original%20Rust-6f42c1?style=flat-square)](#clean-room-and-legal-notice)
 [![version](https://img.shields.io/badge/version-0.2.0-informational?style=flat-square)](https://github.com/hunterlaidlawwork/agent-cli-rs/releases/latest)
 
@@ -18,7 +18,7 @@
 
 ---
 
-**Licence: MIT.** This repository is an original, independent, clean-room Rust implementation. It
+**Licence: MIT OR Apache-2.0.** This repository is an original, independent, clean-room Rust implementation. It
 contains no Claude Code source code, prompt text, strings or assets. Claude Code is a product and
 trademark of Anthropic; this project is not affiliated with, sponsored by or endorsed by Anthropic.
 See [Clean-room and legal notice](#clean-room-and-legal-notice) and [CLEAN-ROOM.md](CLEAN-ROOM.md).
@@ -88,7 +88,7 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 
 ## Clean-room and legal notice
 
-**This repository is an original, clean-room Rust implementation, licensed MIT. It contains no
+**This repository is an original, clean-room Rust implementation, licensed MIT OR Apache-2.0. It contains no
 Claude Code source, prompt text, strings, comments or assets.**
 
 - The leaked Claude Code CLI source archive (2026-03-31) was used as **reference only**: reading it
@@ -430,6 +430,8 @@ all code and prompt text here is original. Built as part of the Hermes Powerkit 
 
 People and roles: [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
+Original code in this repository is dual-licensed MIT OR Apache-2.0 — see LICENSE-MIT and LICENSE-APACHE; third-party work keeps its own licence.
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT OR Apache-2.0 — see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

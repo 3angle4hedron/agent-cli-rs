@@ -51,6 +51,6 @@
   "used_by": [
     "standalone"
   ],
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "repo": "https://github.com/hunterlaidlawwork/agent-cli-rs"
 }
