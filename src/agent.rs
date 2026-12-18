@@ -1,0 +1,1084 @@
+//! The agent loop: model call -> tool calls -> permission + hooks -> execute ->
+//! tool results -> model call, until the model stops or the turn cap is hit.
+
+use crate::agents::AgentDef;
+use crate::api::{self, Client, MessageRequest, DEFAULT_MAX_TOKENS};
+use crate::commands::Command;
+use crate::config::{self, Settings};
+use crate::cost::{self, CostTotals};
+use crate::hooks;
+use crate::permission::{self, Decision, PermissionMode, Rules, ToolKind};
+use crate::prompt::{self, PromptParts};
+use crate::session::{self, Conversation, SessionStore};
+use crate::skills::Skill;
+use crate::tools::{self, ToolOutcome, ToolState};
+use crate::types::{Block, Msg, Role, Usage};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+/// Default cap on model calls per user turn when `--max-turns` is not given.
+pub const DEFAULT_MAX_TURNS: u32 = 50;
+/// Cap for a subagent spawned by the Task tool.
+pub const SUBAGENT_MAX_TURNS: u32 = 25;
+/// Depth at which subagents can no longer spawn subagents.
+pub const MAX_SPAWN_DEPTH: u32 = 2;
+
+/// Everything the loop needs to talk to the model and apply policy.
+#[derive(Debug, Clone)]
+pub struct AgentRuntime {
+    /// API client; `None` when no credentials were found (the REPL still works
+    /// for local commands).
+    pub client: Option<Client>,
+    /// Merged settings.
+    pub settings: Settings,
+    /// Parsed permission rules.
+    pub rules: Rules,
+    /// Permission mode.
+    pub mode: PermissionMode,
+    /// Working directory.
+    pub cwd: PathBuf,
+    /// Home directory.
+    pub home: PathBuf,
+    /// Claude config directory.
+    pub config_dir: PathBuf,
+    /// Model id in use.
+    pub model: String,
+    /// Cap on model calls per user turn.
+    pub max_turns: u32,
+    /// True when a human is at the terminal and may be asked for approval.
+    pub interactive: bool,
+    /// Loaded skills.
+    pub skills: Vec<Skill>,
+    /// Loaded subagents.
+    pub agents: Vec<AgentDef>,
+    /// Loaded custom slash commands.
+    pub commands: Vec<Command>,
+    /// Expanded CLAUDE.md text.
+    pub memory_text: String,
+    /// Files that produced the memory text.
+    pub memory_files: Vec<PathBuf>,
+    /// Subagent nesting depth (0 = top level).
+    pub spawn_depth: u32,
+    /// Replaces the core prompt when set (subagent body).
+    pub agent_prompt: Option<String>,
+    /// Allowed tool names; `None` means all tools.
+    pub allowed_tools: Option<Vec<String>>,
+    /// Name of the subagent definition in use, if any.
+    pub subagent_name: Option<String>,
+}
+
+impl AgentRuntime {
+    /// Build the system prompt for the current state.
+    pub fn system_prompt(&self) -> String {
+        let mode_note = match self.mode {
+            PermissionMode::Plan => Some(prompt::PLAN_NOTE.to_string()),
+            PermissionMode::BypassPermissions => Some(prompt::BYPASS_NOTE.to_string()),
+            _ => None,
+        };
+        let agents = if self.spawn_depth == 0 {
+            self.agents
+                .iter()
+                .map(|a| (a.name.clone(), a.description.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let parts = PromptParts {
+            cwd: self.cwd.display().to_string(),
+            platform: prompt::platform_string(),
+            date: Some(session::utc_date(session::unix_secs(SystemTime::now()))),
+            model: self.model.clone(),
+            mode: self.mode.as_str().to_string(),
+            mode_note,
+            memory: if self.memory_text.trim().is_empty() {
+                None
+            } else {
+                Some(self.memory_text.clone())
+            },
+            skills: self
+                .skills
+                .iter()
+                .map(|s| (s.name.clone(), s.description.clone()))
+                .collect(),
+            agents,
+            agent_prompt: self.agent_prompt.clone(),
+        };
+        prompt::build(&parts)
+    }
+
+    /// A client bound to the current model, if credentials exist.
+    pub fn bound_client(&self) -> Option<Client> {
+        self.client.as_ref().map(|c| c.with_model(&self.model))
+    }
+}
+
+/// Progress sink for the loop. Print modes and tests plug in their own.
+pub trait Sink {
+    /// A tool call is about to run.
+    fn on_tool_start(&mut self, name: &str, input: &Value);
+    /// A tool call finished.
+    fn on_tool_end(&mut self, name: &str, outcome: &ToolOutcome);
+    /// An assistant text block arrived.
+    fn on_text(&mut self, text: &str);
+    /// A miscellaneous note (hook output, warnings).
+    fn on_note(&mut self, text: &str);
+}
+
+/// Sink that discards everything (used for JSON output and subagents).
+#[derive(Debug, Default)]
+pub struct SilentSink;
+
+impl Sink for SilentSink {
+    fn on_tool_start(&mut self, _name: &str, _input: &Value) {}
+    fn on_tool_end(&mut self, _name: &str, _outcome: &ToolOutcome) {}
+    fn on_text(&mut self, _text: &str) {}
+    fn on_note(&mut self, _text: &str) {}
+}
+
+/// Sink that writes progress to stderr and optionally assistant text to stdout.
+#[derive(Debug)]
+pub struct TextSink {
+    /// Print assistant text blocks to stdout.
+    pub show_text: bool,
+    /// Print tool progress lines to stderr.
+    pub show_tools: bool,
+}
+
+impl TextSink {
+    /// Interactive terminal: text on stdout, tool lines on stderr.
+    pub fn interactive() -> TextSink {
+        TextSink {
+            show_text: true,
+            show_tools: true,
+        }
+    }
+
+    /// One-shot text output: only the assistant text on stdout, tool lines on stderr.
+    pub fn print_mode() -> TextSink {
+        TextSink {
+            show_text: true,
+            show_tools: true,
+        }
+    }
+}
+
+impl Sink for TextSink {
+    fn on_tool_start(&mut self, name: &str, input: &Value) {
+        if self.show_tools {
+            let short = tools::short_input(name, input);
+            if short.is_empty() {
+                eprintln!("\u{25cf} {name}");
+            } else {
+                eprintln!("\u{25cf} {name}({short})");
+            }
+        }
+    }
+
+    fn on_tool_end(&mut self, name: &str, outcome: &ToolOutcome) {
+        if !self.show_tools {
+            return;
+        }
+        if outcome.is_error {
+            let first = outcome.content.lines().next().unwrap_or("");
+            eprintln!("  \u{2717} {name} failed: {}", truncate(first, 120));
+        } else {
+            eprintln!("  \u{2713} {name} ok ({} chars)", outcome.content.chars().count());
+        }
+    }
+
+    fn on_text(&mut self, text: &str) {
+        if self.show_text && !text.trim().is_empty() {
+            println!("{text}");
+        }
+    }
+
+    fn on_note(&mut self, text: &str) {
+        eprintln!("note: {text}");
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(max).collect();
+        format!("{cut}...")
+    }
+}
+
+/// Why a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The model returned no tool calls.
+    Complete,
+    /// The turn cap was reached first.
+    MaxTurns,
+}
+
+/// What one user turn produced.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    /// Final assistant text (the last text returned by the model).
+    pub text: String,
+    /// Model calls made in this turn.
+    pub turns: u32,
+    /// Why the turn ended.
+    pub stop: StopReason,
+    /// Tool calls executed in this turn.
+    pub tool_calls: u64,
+    /// Usage accumulated in this turn.
+    pub usage: Usage,
+}
+
+fn fire_notification(rt: &AgentRuntime, session_id: &str, message: &str, sink: &mut dyn Sink) {
+    if !rt.settings.hooks.contains_key("Notification") {
+        return;
+    }
+    let payload = hooks::payload(
+        "Notification",
+        None,
+        &[("message", json!(message)), ("session_id", json!(session_id))],
+    );
+    let outcome = hooks::run_event(&rt.settings, "Notification", None, &payload, &rt.cwd);
+    if !outcome.output.is_empty() {
+        sink.on_note(&format!("Notification hook: {}", outcome.output));
+    }
+}
+
+/// Read a y/n answer from stdin when the session is interactive.
+fn ask_user(tool: &str, short: &str) -> bool {
+    let label = if short.is_empty() {
+        tool.to_string()
+    } else {
+        format!("{tool}({})", truncate(short, 80))
+    };
+    eprint!("\nAllow {label}? [y/N] ");
+    use std::io::Write;
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
+}
+
+/// Interpret a hook's stdout as a JSON decision. Returns a block reason when
+/// the hook asked to block.
+fn hook_block_reason(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        return None;
+    };
+    if value.get("decision").and_then(|d| d.as_str()) == Some("block") {
+        let reason = value
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("blocked by PreToolUse hook decision")
+            .to_string();
+        return Some(reason);
+    }
+    if let Some(specific) = value.get("hookSpecificOutput") {
+        let decision = specific
+            .get("permissionDecision")
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
+        if decision == "deny" {
+            let reason = specific
+                .get("permissionDecisionReason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("denied by PreToolUse hook")
+                .to_string();
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn pre_tool_hook(
+    rt: &AgentRuntime,
+    session_id: &str,
+    name: &str,
+    input: &Value,
+    sink: &mut dyn Sink,
+) -> Option<String> {
+    if !rt.settings.hooks.contains_key("PreToolUse") {
+        return None;
+    }
+    let payload = hooks::payload(
+        "PreToolUse",
+        Some(name),
+        &[
+            ("session_id", json!(session_id)),
+            ("tool_input", input.clone()),
+            ("cwd", json!(rt.cwd.display().to_string())),
+            ("permission_mode", json!(rt.mode.as_str())),
+        ],
+    );
+    let outcome = hooks::run_event(&rt.settings, "PreToolUse", Some(name), &payload, &rt.cwd);
+    if outcome.blocked {
+        return Some(format!("Blocked by PreToolUse hook: {}", outcome.reason));
+    }
+    if let Some(reason) = hook_block_reason(&outcome.output) {
+        return Some(format!("Blocked by PreToolUse hook: {reason}"));
+    }
+    if !outcome.output.is_empty() {
+        sink.on_note(&format!("PreToolUse hook output: {}", truncate(&outcome.output, 400)));
+    }
+    None
+}
+
+fn post_tool_hook(
+    rt: &AgentRuntime,
+    session_id: &str,
+    name: &str,
+    input: &Value,
+    outcome: &ToolOutcome,
+) -> Option<ToolOutcome> {
+    if !rt.settings.hooks.contains_key("PostToolUse") {
+        return None;
+    }
+    let response = json!({
+        "content": truncate(&outcome.content, 20_000),
+        "is_error": outcome.is_error,
+    });
+    let payload = hooks::payload(
+        "PostToolUse",
+        Some(name),
+        &[
+            ("session_id", json!(session_id)),
+            ("tool_input", input.clone()),
+            ("cwd", json!(rt.cwd.display().to_string())),
+            ("permission_mode", json!(rt.mode.as_str())),
+            ("tool_response", response),
+        ],
+    );
+    let hook_outcome = hooks::run_event(&rt.settings, "PostToolUse", Some(name), &payload, &rt.cwd);
+    if hook_outcome.blocked {
+        return Some(ToolOutcome::err(format!(
+            "Blocked by PostToolUse hook: {}",
+            hook_outcome.reason
+        )));
+    }
+    if let Some(reason) = hook_block_reason(&hook_outcome.output) {
+        return Some(ToolOutcome::err(format!("Blocked by PostToolUse hook: {reason}")));
+    }
+    if !hook_outcome.output.is_empty() {
+        let mut next = outcome.clone();
+        next.content.push_str(&format!(
+            "\n\n[PostToolUse hook output]\n{}",
+            truncate(&hook_outcome.output, 4000)
+        ));
+        return Some(next);
+    }
+    None
+}
+
+fn subagent_allowed_tools(rt: &AgentRuntime, agent: Option<&AgentDef>) -> Option<Vec<String>> {
+    // The subagent runs at depth `rt.spawn_depth + 1`; it may not spawn a
+    // further subagent when that would reach MAX_SPAWN_DEPTH.
+    let depth_exceeded = rt.spawn_depth + 2 >= MAX_SPAWN_DEPTH;
+    let base: Vec<String> = match agent.and_then(|a| a.tool_names()) {
+        Some(names) => names,
+        None => tools::TOOL_NAMES.iter().map(|n| n.to_string()).collect(),
+    };
+    let filtered: Vec<String> = base
+        .into_iter()
+        .filter(|name| !depth_exceeded || name != "Task")
+        .collect();
+    if rt.allowed_tools.is_none() && !depth_exceeded && agent.and_then(|a| a.tool_names()).is_none() {
+        return None;
+    }
+    Some(filtered)
+}
+
+fn run_subagent(rt: &AgentRuntime, input: &Value, sink: &mut dyn Sink) -> ToolOutcome {
+    let description = tools::short_input("Task", input);
+    let prompt_text = match input.get("prompt").and_then(|v| v.as_str()) {
+        Some(p) if !p.trim().is_empty() => p.to_string(),
+        _ => return ToolOutcome::err("missing required string argument 'prompt'"),
+    };
+    if rt.spawn_depth + 1 >= MAX_SPAWN_DEPTH {
+        return ToolOutcome::err(format!(
+            "subagent nesting limit reached (depth {}); finish the work directly",
+            rt.spawn_depth
+        ));
+    }
+    let subagent_type = input.get("subagent_type").and_then(|v| v.as_str()).unwrap_or("");
+    let agent = rt
+        .agents
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(subagent_type.trim()));
+    if !subagent_type.trim().is_empty() && agent.is_none() {
+        let names: Vec<&str> = rt.agents.iter().map(|a| a.name.as_str()).collect();
+        return ToolOutcome::err(format!(
+            "unknown subagent_type '{subagent_type}'; available: {}",
+            if names.is_empty() {
+                "(none)".to_string()
+            } else {
+                names.join(", ")
+            }
+        ));
+    }
+
+    let mut sub = rt.clone();
+    sub.spawn_depth = rt.spawn_depth + 1;
+    sub.interactive = false;
+    sub.max_turns = rt.max_turns.clamp(1, SUBAGENT_MAX_TURNS);
+    sub.agent_prompt = Some(match agent {
+        Some(def) => format!("{}\n\n{}", prompt::SUBAGENT_PROMPT.trim(), def.body.trim()),
+        None => prompt::SUBAGENT_PROMPT.to_string(),
+    });
+    sub.allowed_tools = subagent_allowed_tools(rt, agent);
+    if let Some(def) = agent {
+        sub.subagent_name = Some(def.name.clone());
+        if let Some(model) = &def.model {
+            sub.model = api::resolve_model(Some(model));
+        }
+    }
+    sink.on_note(&format!(
+        "Task: starting subagent '{}' for '{}' (depth {}, model {}, max {} turns)",
+        agent.map(|a| a.name.as_str()).unwrap_or("general"),
+        description,
+        sub.spawn_depth,
+        sub.model,
+        sub.max_turns
+    ));
+
+    let mut conv = Conversation::ephemeral();
+    let mut state = ToolState::default();
+    let mut inner_sink = SilentSink;
+    match run_turn(&sub, &mut conv, &mut state, &prompt_text, &mut inner_sink) {
+        Ok(outcome) => {
+            let label = agent.map(|a| a.name.as_str()).unwrap_or("general-purpose");
+            let note = match outcome.stop {
+                StopReason::MaxTurns => format!("\n(subagent hit its {}-turn cap)", sub.max_turns),
+                StopReason::Complete => String::new(),
+            };
+            ToolOutcome::ok(format!(
+                "Subagent '{label}' finished: {} turn(s), {} tool call(s), {} input / {} output tokens.\n\n{}{note}",
+                outcome.turns,
+                outcome.tool_calls,
+                outcome.usage.total_input(),
+                outcome.usage.output_tokens,
+                outcome.text.trim()
+            ))
+        }
+        Err(err) => ToolOutcome::err(format!("subagent failed: {err}")),
+    }
+}
+
+fn execute_call(
+    rt: &AgentRuntime,
+    state: &mut ToolState,
+    name: &str,
+    input: &Value,
+    sink: &mut dyn Sink,
+) -> ToolOutcome {
+    if name == "Task" {
+        return run_subagent(rt, input, sink);
+    }
+    tools::dispatch(name, input, state, &rt.cwd, &rt.home, &rt.skills)
+}
+
+/// Run one user turn: send the prompt, execute tool calls until the model
+/// answers without asking for more, and return the final text.
+pub fn run_turn(
+    rt: &AgentRuntime,
+    conv: &mut Conversation,
+    state: &mut ToolState,
+    user_text: &str,
+    sink: &mut dyn Sink,
+) -> Result<TurnOutcome, String> {
+    if let Err(err) = conv.log_message(Msg::user_text(user_text), None) {
+        sink.on_note(&format!("warning: cannot write transcript: {err}"));
+    }
+    let Some(client) = rt.bound_client() else {
+        return Err(
+            "no credentials: set ANTHROPIC_API_KEY or log in with Claude Code (~/.claude/.credentials.json)"
+                .to_string(),
+        );
+    };
+    let mut turns: u32 = 0;
+    let mut tool_calls: u64 = 0;
+    let mut usage_total = Usage::default();
+    let mut last_text = String::new();
+    let max_turns = rt.max_turns.max(1);
+
+    loop {
+        if turns >= max_turns {
+            return Ok(TurnOutcome {
+                text: last_text,
+                turns,
+                stop: StopReason::MaxTurns,
+                tool_calls,
+                usage: usage_total,
+            });
+        }
+        let request = MessageRequest {
+            model: client.model.clone(),
+            max_tokens: DEFAULT_MAX_TOKENS,
+            system: rt.system_prompt(),
+            messages: conv.messages.clone(),
+            tools: tools::tool_specs_filtered(rt.allowed_tools.as_deref()),
+            cache: true,
+        };
+        let response = match client.send(&request) {
+            Ok(response) => response,
+            Err(err) => return Err(format!("{err}")),
+        };
+        turns += 1;
+        usage_total.add(&response.usage);
+        let text = response.text();
+        if let Err(err) = conv.log_message(Msg::assistant(response.content.clone()), Some(&response.usage)) {
+            sink.on_note(&format!("warning: cannot write transcript: {err}"));
+        }
+        if !text.trim().is_empty() {
+            sink.on_text(&text);
+            last_text = text.clone();
+        }
+        let calls: Vec<(String, String, Value)> = response
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Block::ToolUse { id, name, input, .. } => Some((id.clone(), name.clone(), input.clone())),
+                _ => None,
+            })
+            .collect();
+        if calls.is_empty() {
+            return Ok(TurnOutcome {
+                text: last_text,
+                turns,
+                stop: StopReason::Complete,
+                tool_calls,
+                usage: usage_total,
+            });
+        }
+
+        let mut results: Vec<Option<ToolOutcome>> = vec![None; calls.len()];
+        let mut runnable: Vec<usize> = Vec::new();
+
+        // Permission check and PreToolUse hooks, in call order.
+        for (index, (_, name, input)) in calls.iter().enumerate() {
+            let target = tools::permission_target(name, input, &rt.cwd, &rt.home);
+            let decision = permission::evaluate(rt.mode, &rt.rules, name, &target, &rt.cwd, &rt.home);
+            let allowed = match decision {
+                Decision::Allow => true,
+                Decision::Deny(reason) => {
+                    results[index] = Some(ToolOutcome::err(format!("Permission denied: {reason}")));
+                    false
+                }
+                Decision::Ask(reason) => {
+                    if rt.interactive {
+                        let short = if target.is_empty() {
+                            tools::short_input(name, input)
+                        } else {
+                            target.clone()
+                        };
+                        if ask_user(name, &short) {
+                            true
+                        } else {
+                            results[index] = Some(ToolOutcome::err(format!("Permission denied by user: {reason}")));
+                            false
+                        }
+                    } else {
+                        results[index] = Some(ToolOutcome::err(format!(
+                            "Permission denied: {reason}. This session is non-interactive, so nothing could be asked; add an allow rule to settings.json or use --permission-mode acceptEdits|bypassPermissions."
+                        )));
+                        false
+                    }
+                }
+            };
+            if !allowed {
+                continue;
+            }
+            if let Some(blocked) = pre_tool_hook(rt, &conv.session_id, name, input, sink) {
+                results[index] = Some(ToolOutcome::err(blocked));
+                continue;
+            }
+            runnable.push(index);
+        }
+
+        // Read-only calls run together; everything else stays in order.
+        let mut parallel: Vec<usize> = Vec::new();
+        let mut sequential: Vec<usize> = Vec::new();
+        for index in &runnable {
+            let name = &calls[*index].1;
+            if permission::tool_kind(name) == ToolKind::ReadOnly && name != "Task" {
+                parallel.push(*index);
+            } else {
+                sequential.push(*index);
+            }
+        }
+
+        let mut parallel_done: Vec<(usize, ToolOutcome)> = Vec::new();
+        if parallel.len() > 1 {
+            for index in &parallel {
+                sink.on_tool_start(&calls[*index].1, &calls[*index].2);
+            }
+            let collected: Vec<(usize, ToolOutcome, Vec<PathBuf>)> = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for &index in &parallel {
+                    let (_, name, input) = calls[index].clone();
+                    let mut local = ToolState {
+                        read_files: state.read_files.clone(),
+                        todos: Vec::new(),
+                        edits: 0,
+                    };
+                    let cwd = rt.cwd.clone();
+                    let home = rt.home.clone();
+                    let skills = rt.skills.clone();
+                    handles.push(scope.spawn(move || {
+                        let outcome = tools::dispatch(&name, &input, &mut local, &cwd, &home, &skills);
+                        let reads: Vec<PathBuf> = local.read_files.into_iter().collect();
+                        (index, outcome, reads)
+                    }));
+                }
+                handles.into_iter().filter_map(|handle| handle.join().ok()).collect()
+            });
+            for (index, outcome, reads) in collected {
+                state.read_files.extend(reads);
+                parallel_done.push((index, outcome));
+            }
+        } else {
+            sequential.append(&mut parallel);
+            sequential.sort_unstable();
+        }
+
+        for index in sequential {
+            let (_, name, input) = calls[index].clone();
+            sink.on_tool_start(&name, &input);
+            let mut outcome = execute_call(rt, state, &name, &input, sink);
+            if let Some(post) = post_tool_hook(rt, &conv.session_id, &name, &input, &outcome) {
+                outcome = post;
+            }
+            sink.on_tool_end(&name, &outcome);
+            results[index] = Some(outcome);
+        }
+
+        parallel_done.sort_by_key(|(index, _)| *index);
+        for (index, mut outcome) in parallel_done {
+            let (_, name, input) = calls[index].clone();
+            if let Some(post) = post_tool_hook(rt, &conv.session_id, &name, &input, &outcome) {
+                outcome = post;
+            }
+            sink.on_tool_end(&name, &outcome);
+            results[index] = Some(outcome);
+        }
+
+        let mut blocks: Vec<Block> = Vec::with_capacity(calls.len());
+        for (index, (id, _, _)) in calls.iter().enumerate() {
+            let outcome = results[index]
+                .clone()
+                .unwrap_or_else(|| ToolOutcome::err("tool call was not executed"));
+            blocks.push(Block::tool_result(
+                id.clone(),
+                outcome.content.clone(),
+                outcome.is_error,
+            ));
+        }
+        if let Err(err) = conv.log_message(
+            Msg {
+                role: Role::User,
+                content: blocks,
+            },
+            None,
+        ) {
+            sink.on_note(&format!("warning: cannot write transcript: {err}"));
+        }
+        tool_calls += calls.len() as u64;
+    }
+}
+
+/// Emit the end-of-turn notification hook.
+pub fn notify_turn_done(rt: &AgentRuntime, session_id: &str, sink: &mut dyn Sink) {
+    fire_notification(
+        rt,
+        session_id,
+        "claude-code-rs finished a turn and is waiting for input",
+        sink,
+    );
+}
+
+/// Build the plain-text transcript used by /compact.
+fn transcript_for_compact(messages: &[Msg]) -> String {
+    let mut out = String::new();
+    for msg in messages {
+        match msg.role {
+            Role::User => {
+                for block in &msg.content {
+                    match block {
+                        Block::Text { text, .. } => {
+                            out.push_str(&format!("USER: {}\n", truncate(text, 4000)));
+                        }
+                        Block::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                            ..
+                        } => {
+                            out.push_str(&format!(
+                                "[tool result {} {}: {}]\n",
+                                tool_use_id,
+                                if *is_error { "error" } else { "ok" },
+                                truncate(content, 800)
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Role::Assistant => {
+                for block in &msg.content {
+                    match block {
+                        Block::Text { text, .. } => {
+                            out.push_str(&format!("ASSISTANT: {}\n", truncate(text, 2000)));
+                        }
+                        Block::ToolUse { name, input, .. } => {
+                            out.push_str(&format!(
+                                "[tool call {}({})]\n",
+                                name,
+                                truncate(&tools::short_input(name, input), 160)
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let max_chars = 60_000usize;
+    if out.chars().count() > max_chars {
+        let tail: String = out
+            .chars()
+            .rev()
+            .take(max_chars)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return format!("(... earlier transcript trimmed ...)\n{tail}");
+    }
+    out
+}
+
+/// Cheap summary used when the model cannot be called.
+fn local_summary(messages: &[Msg]) -> String {
+    let mut tool_calls = 0usize;
+    let mut text = String::new();
+    for msg in messages {
+        for block in &msg.content {
+            if let Block::ToolUse { .. } = block {
+                tool_calls += 1;
+            }
+        }
+        if msg.role == Role::User {
+            let single = msg.text();
+            if !single.trim().is_empty() {
+                text = single;
+            }
+        }
+    }
+    format!(
+        "Compacted {} earlier messages and {} tool calls without a model summary.\nMost recent user request: {}",
+        messages.len(),
+        tool_calls,
+        truncate(text.trim(), 600)
+    )
+}
+
+fn summarize_with_model(rt: &AgentRuntime, transcript: &str) -> Option<String> {
+    let client = rt.bound_client()?;
+    let request = MessageRequest {
+        model: client.model.clone(),
+        max_tokens: 2048,
+        system: prompt::COMPACT_PROMPT.to_string(),
+        messages: vec![Msg::user_text(format!("Transcript to compress:\n\n{transcript}"))],
+        tools: Vec::new(),
+        cache: true,
+    };
+    match client.send(&request) {
+        Ok(response) => {
+            let text = response.text();
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.trim().to_string())
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+/// Compress the conversation: summarise earlier messages (with the model when
+/// available, otherwise locally) and keep the tail intact.
+pub fn compact_conversation(rt: &AgentRuntime, conv: &mut Conversation, sink: &mut dyn Sink) -> Result<String, String> {
+    let total = conv.messages.len();
+    if total < 3 {
+        return Err("nothing to compact yet (need at least 3 messages)".to_string());
+    }
+    let mut split = total.saturating_sub(2);
+    while split > 0 && conv.messages[split].role == Role::Assistant {
+        split -= 1;
+    }
+    if split == 0 {
+        split = total.saturating_sub(1);
+    }
+    let dropped = &conv.messages[..split];
+    let keep: Vec<Msg> = conv.messages[split..].to_vec();
+    let transcript = transcript_for_compact(dropped);
+    let summary = match summarize_with_model(rt, &transcript) {
+        Some(text) => text,
+        None => {
+            if rt.client.is_none() {
+                sink.on_note("compact: no credentials, using the local summary");
+            } else {
+                sink.on_note("compact: model summary failed, using the local summary");
+            }
+            local_summary(dropped)
+        }
+    };
+    conv.apply_compaction(&summary, split, keep)
+        .map_err(|err| format!("cannot write transcript: {err}"))?;
+    Ok(summary)
+}
+
+/// Cost totals for a conversation.
+pub fn conversation_totals(conv: &Conversation) -> CostTotals {
+    let mut totals = CostTotals::default();
+    totals.add(&conv.usage);
+    totals.requests = conv.requests;
+    totals
+}
+
+/// One-line cost estimate for /cost and the JSON result.
+pub fn cost_line(conv: &Conversation, model: &str) -> String {
+    cost::summary_line(&conversation_totals(conv), model)
+}
+
+/// A single doctor check.
+#[derive(Debug, Clone)]
+pub struct DoctorCheck {
+    /// Check name.
+    pub name: String,
+    /// True when the check passed.
+    pub ok: bool,
+    /// What was found.
+    pub detail: String,
+}
+
+/// Environment and configuration checks for /doctor.
+pub fn doctor_report(rt: &AgentRuntime, conv: &Conversation) -> Vec<DoctorCheck> {
+    let mut checks: Vec<DoctorCheck> = Vec::new();
+    let mut push = |name: &str, ok: bool, detail: String| {
+        checks.push(DoctorCheck {
+            name: name.to_string(),
+            ok,
+            detail,
+        });
+    };
+
+    push("version", true, format!("claude-code-rs {}", env!("CARGO_PKG_VERSION")));
+    push("home", rt.home.is_dir(), format!("{}", rt.home.display()));
+    push(
+        "config dir",
+        rt.config_dir.is_dir(),
+        format!("{}", rt.config_dir.display()),
+    );
+    match Settings::load_merged(&rt.cwd, &rt.config_dir) {
+        Ok(settings) => {
+            let mut detail = format!(
+                "settings.json ok; {} allow rule(s), {} deny rule(s), {} hook event(s)",
+                settings.permissions.allow.len(),
+                settings.permissions.deny.len(),
+                settings.hooks.len()
+            );
+            if !rt.rules.invalid.is_empty() {
+                detail.push_str(&format!("; invalid rules: {}", rt.rules.invalid.join(", ")));
+            }
+            push("settings", rt.rules.invalid.is_empty(), detail);
+        }
+        Err(err) => push("settings", false, err),
+    }
+    push(
+        "permission mode",
+        true,
+        format!(
+            "{} ({} allow, {} deny)",
+            rt.mode,
+            rt.rules.allow.len(),
+            rt.rules.deny.len()
+        ),
+    );
+    push(
+        "memory",
+        true,
+        if rt.memory_files.is_empty() {
+            "no CLAUDE.md files found".to_string()
+        } else {
+            format!(
+                "{} file(s): {}",
+                rt.memory_files.len(),
+                rt.memory_files
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+    );
+    push(
+        "commands",
+        true,
+        format!(
+            "{} custom command(s): {}",
+            rt.commands.len(),
+            if rt.commands.is_empty() {
+                "none".to_string()
+            } else {
+                rt.commands.iter().map(|c| c.slash()).collect::<Vec<_>>().join(" ")
+            }
+        ),
+    );
+    push(
+        "agents",
+        true,
+        format!(
+            "{} subagent(s): {}",
+            rt.agents.len(),
+            if rt.agents.is_empty() {
+                "none".to_string()
+            } else {
+                rt.agents.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ")
+            }
+        ),
+    );
+    push(
+        "skills",
+        true,
+        format!(
+            "{} skill(s): {}",
+            rt.skills.len(),
+            if rt.skills.is_empty() {
+                "none".to_string()
+            } else {
+                rt.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")
+            }
+        ),
+    );
+    match &rt.client {
+        Some(client) => {
+            let now_ms = session::unix_millis(SystemTime::now());
+            let expired = client.credential().is_expired(now_ms);
+            push(
+                "credentials",
+                !expired,
+                format!(
+                    "{}; endpoint {}",
+                    client.credential().describe(now_ms),
+                    client.endpoint()
+                ),
+            );
+        }
+        None => push(
+            "credentials",
+            false,
+            "none found: set ANTHROPIC_API_KEY or log in with Claude Code".to_string(),
+        ),
+    }
+    push(
+        "model",
+        true,
+        format!("{} (alias: {})", rt.model, api::resolve_model(Some(&rt.model))),
+    );
+    let root = config::session_root(&rt.home);
+    let store = SessionStore::new(&root, &rt.cwd);
+    let sessions = store.list();
+    push(
+        "sessions",
+        true,
+        format!(
+            "{} session(s) in {} ({} total bytes)",
+            sessions.len(),
+            store.dir.display(),
+            sessions.iter().map(|s| s.bytes).sum::<u64>()
+        ),
+    );
+    push(
+        "transcript",
+        true,
+        match &conv.transcript_path {
+            Some(path) => format!("{}", path.display()),
+            None => "not written yet (created on the first message)".to_string(),
+        },
+    );
+    checks
+}
+
+/// Result of a subagent-free parse check used by tests: a request that would
+/// be sent for the given conversation.
+pub fn preview_request(rt: &AgentRuntime, conv: &Conversation) -> MessageRequest {
+    MessageRequest {
+        model: rt.model.clone(),
+        max_tokens: DEFAULT_MAX_TOKENS,
+        system: rt.system_prompt(),
+        messages: conv.messages.clone(),
+        tools: tools::tool_specs_filtered(rt.allowed_tools.as_deref()),
+        cache: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_decision_parsing() {
+        assert!(hook_block_reason("just text").is_none());
+        assert!(hook_block_reason("{}").is_none());
+        assert_eq!(
+            hook_block_reason(r#"{"decision":"block","reason":"no writes"}"#).as_deref(),
+            Some("no writes")
+        );
+        assert_eq!(
+            hook_block_reason(
+                r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"nope"}}"#
+            )
+            .as_deref(),
+            Some("nope")
+        );
+        assert_eq!(
+            hook_block_reason(r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#),
+            None
+        );
+        assert_eq!(
+            hook_block_reason(r#"{"decision":"block"}"#).as_deref(),
+            Some("blocked by PreToolUse hook decision")
+        );
+    }
+
+    #[test]
+    fn local_summary_and_transcript_text() {
+        let messages = vec![
+            Msg::user_text("fix the bug"),
+            Msg::assistant(vec![
+                Block::text("Looking."),
+                Block::tool_use("t1", "Read", json!({"file_path": "src/a.rs"})),
+            ]),
+            Msg {
+                role: Role::User,
+                content: vec![Block::tool_result("t1", "file body", false)],
+            },
+        ];
+        let text = transcript_for_compact(&messages);
+        assert!(text.contains("USER: fix the bug"));
+        assert!(text.contains("[tool call Read(src/a.rs)]"));
+        assert!(text.contains("[tool result t1 ok"));
+        let summary = local_summary(&messages);
+        assert!(summary.contains("3 earlier messages"));
+        assert!(summary.contains("1 tool calls"));
+    }
+}

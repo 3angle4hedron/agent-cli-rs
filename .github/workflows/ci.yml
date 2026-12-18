@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests (unit + integration against the local mock server)
+        run: cargo test --locked
+      - name: Rustdoc (deny warnings)
+        run: cargo doc --locked --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Release build
+        run: cargo build --release --locked --bin claude-code-rs
+      - name: CLI version
+        run: test "$(target/release/claude-code-rs --version)" = "claude-code-rs $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+      - name: Shell syntax
+        run: sh -n install.sh && sh -n examples/demo.sh
+      - name: Demo (local scripted mock server, no network)
+        run: sh examples/demo.sh

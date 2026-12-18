@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Check the tag matches Cargo.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+      - run: cargo test --locked --release
+      - run: cargo build --release --locked --bin claude-code-rs
+      - name: Package
+        run: |
+          mkdir dist
+          name="claude-code-rs-$GITHUB_REF_NAME-x86_64-linux"
+          cp target/release/claude-code-rs "dist/$name"
+          cd dist && sha256sum "$name" > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create the release (draft)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --title "claude-code-rs $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

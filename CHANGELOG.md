@@ -1,0 +1,36 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+- CLI: interactive REPL and `-p/--print` one-shot mode; `--model`, `--permission-mode
+  default|plan|acceptEdits|bypassPermissions`, `--resume <id>`, `--continue`, `--cwd`, `--max-turns`,
+  `--output-format text|json`, `--help`, `--version`; positional prompt or piped stdin.
+- Anthropic Messages API client over HTTPS (reqwest blocking + rustls, non-streaming): system
+  prompt + tool schema, prompt-cache breakpoints (system, last tool, last block), retries on
+  429/5xx, typed errors with auth hints. Credentials from `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN` or `~/.claude/.credentials.json` (`claudeAiOauth.accessToken`, OAuth beta
+  header). Model aliases `sonnet`/`opus`/`haiku` → `claude-sonnet-5-5` / `claude-opus-5-5` /
+  `claude-haiku-5-5`.
+- Tools: Read (line numbers, offset/limit), Write, Edit (exact replace, ambiguity refused),
+  MultiEdit, Bash (timeout, cwd, exit code), Glob, Grep, LS, TodoWrite, TodoRead, Task (subagent
+  with its own context, model/tools from agent definitions, depth cap), WebFetch, Skill. Parallel
+  execution of independent read-only calls.
+- Permissions: modes, `allow`/`deny` rules (`Bash(git:*)`, `Read(~/x)`, `WebFetch(domain:...)`),
+  deny precedence, interactive y/N ask, non-interactive denial with a hint.
+- Hooks: `PreToolUse`, `PostToolUse`, `Notification` command hooks with matcher regex, JSON on
+  stdin, timeout, exit code 2 blocks, JSON `decision: block` / `permissionDecision: deny`.
+- Config: global + project `settings.json` merge; `CLAUDE.md` hierarchy with `@imports` (depth 5,
+  cycle-safe); custom commands from `~/.claude/commands` and `.claude/commands`; agents; skills.
+- REPL: `/help`, `/clear`, `/compact`, `/cost`, `/doctor`, `/resume`, `/model`, `/permissions`,
+  `/agents`, `/skills`, `/memory`, `/exit`; custom commands and skills by name.
+- Sessions: JSONL transcripts in `~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl`
+  (`meta` / `message` / `compact` records), `--resume`, `--continue`, `/resume`; cost estimate with
+  a built-in price table and an explicit estimate label.
+- Tests: 65 unit + 20 integration + 1 doctest; integration drives the real binary against a local
+  scripted `MockServer` for the full tool loop, permissions, hooks, resume, subagents and errors.
+- Docs: README, ARCHITECTURE, docs/MANUAL, CLEAN-ROOM, CONTRIBUTING, SECURITY, CHANGELOG,
+  RELEASE_NOTES, LICENSE (MIT).
+- CI, audit and release workflows; `install.sh` with checksum-verified prebuilt fallback;
+  `examples/demo.sh` and `examples/mock_server.rs`; Hermes skill `engineering/claude-code-rs`.

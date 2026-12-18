@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "claude-code-rs",
+  "tagline": "Clean-room Claude Code-style agentic coding CLI in Rust: REPL and headless, Messages API with prompt caching, tools, permissions, hooks, sessions.",
+  "what_it_is": "Rust CLI (`claude-code-rs`) and Hermes skill: interactive REPL and `-p/--print` one-shot agentic coding assistant. Anthropic Messages API over HTTPS (non-streaming, prompt-cache breakpoints, API key / bearer / ~/.claude/.credentials.json OAuth login, model aliases sonnet/opus/haiku). Tool loop with Read, Write, Edit, MultiEdit, Bash, Glob, Grep, LS, TodoWrite/TodoRead, Task subagents, WebFetch and Skill; parallel read-only calls. Permission modes default/plan/acceptEdits/bypassPermissions with allow/deny rules from settings and PreToolUse/PostToolUse/Notification command hooks (JSON on stdin, exit 2 blocks). Reads ~/.claude/settings.json, project .claude/settings.json, the CLAUDE.md hierarchy with @imports, custom commands, agents and skills. JSONL transcripts under ~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl with --resume, --continue, /resume, /compact; cost estimate with a clear label.",
+  "why_it_exists": "The Claude Code workflow (terminal agent, markdown commands/agents/skills, memory files, permission modes, hooks, resumable sessions) is useful as our own Rust tool: clean-room, MIT, no Anthropic code or prompt text, and session data kept under our own directory instead of ~/.claude.",
+  "who_uses_it": [
+    "developers wanting a Claude Code-style terminal agent in clean-room Rust (MIT)",
+    "Hermes agents driving a one-shot coding loop with --print and --output-format json",
+    "anyone testing agent tool loops offline against the bundled scripted mock server"
+  ],
+  "inputs": [
+    "prompt text (positional argument, -p/--print, piped stdin, or REPL lines) and slash commands (/help /clear /compact /cost /doctor /resume /model ... plus custom commands and skills)",
+    "~/.claude/settings.json and <cwd>/.claude/settings.json (model, permissions.allow/deny/defaultMode, hooks)",
+    "CLAUDE.md hierarchy (~/.claude/CLAUDE.md, ancestors CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md) with @imports",
+    "~/.claude/commands/**/*.md, ~/.claude/agents/**/*.md, ~/.claude/skills/*/SKILL.md and the project .claude/ equivalents",
+    "credentials: ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ~/.claude/.credentials.json (claudeAiOauth.accessToken)",
+    "existing transcripts under ~/.claude-code-rs/projects/ (--resume, --continue)",
+    "env overrides: CLAUDE_CONFIG_DIR, CLAUDE_CODE_RS_HOME, CLAUDE_CODE_RS_BASE_URL, ANTHROPIC_BASE_URL"
+  ],
+  "outputs": [
+    "assistant text on stdout (or one JSON result object with --output-format json) and tool progress on stderr",
+    "JSONL session transcripts at ~/.claude-code-rs/projects/<encoded cwd>/<session-id>.jsonl (meta, message, compact records)",
+    "file edits and command output performed through the tools after permission checks and hooks",
+    "cost estimate (tokens in/out, cache read/write, USD estimate labelled estimate) from /cost and JSON output",
+    "/doctor environment and configuration report; exit code 0 success, 1 error or max-turns cap in print mode"
+  ],
+  "interfaces": {
+    "cli": [
+      "claude-code-rs                              (REPL)",
+      "claude-code-rs -p PROMPT [--model M] [--permission-mode default|plan|acceptEdits|bypassPermissions] [--cwd DIR] [--max-turns N] [--output-format text|json]",
+      "claude-code-rs --resume <id|prefix|path> | --continue",
+      "claude-code-rs --help | --version",
+      "examples/mock_server (cargo run --example mock_server -- --script FILE [--port N] [--max-requests N] [--requests FILE] [--ready-file FILE])",
+      "examples/demo.sh (builds binary + mock server, runs the full tool loop offline)"
+    ],
+    "http": [],
+    "plugins": [
+      "agent skill engineering/claude-code-rs (~/.agents/skills/engineering/claude-code-rs/SKILL.md)"
+    ]
+  },
+  "health_check": "claude-code-rs --version && printf '/doctor\\n/exit\\n' | claude-code-rs",
+  "install": "./install.sh",
+  "depends_on": [],
+  "used_by": [
+    "standalone"
+  ],
+  "license": "MIT",
+  "repo": "https://github.com/hunterlaidlawwork/claude-code-rs"
+}
