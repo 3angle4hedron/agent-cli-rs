@@ -480,7 +480,9 @@ fn output_styles_shape_the_system_prompt() {
     assert!(output.status.success(), "stderr: {}", stderr_text(&output));
     let requests = server.requests();
     let default_system = requests[0].body["system"][0]["text"].as_str().unwrap().to_string();
-    assert!(!default_system.contains("# Output style"), "{default_system}");
+    // Match the exact generated section heading: ancestor CLAUDE.md memory on
+    // this machine may itself contain a "## Output style" line.
+    assert!(!default_system.contains("\n\n# Output style\n"), "{default_system}");
     assert!(default_system.contains("claude-code-rs, an independent coding agent"));
 
     // concise built-in.

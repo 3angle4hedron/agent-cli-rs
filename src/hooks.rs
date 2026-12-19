@@ -107,6 +107,13 @@ fn run_hook_command(
             Ok(Some(_)) => break,
             Ok(None) => {
                 if started.elapsed() >= timeout {
+                    #[cfg(windows)]
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &child.id().to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
                     let _ = child.kill();
                     let _ = child.wait();
                     return (

@@ -557,6 +557,22 @@ fn tool_multi_edit(input: &Value, state: &mut ToolState, cwd: &Path, home: &Path
     ToolOutcome::ok(format!("Applied {} edits to {}.", edits.len(), path.display()))
 }
 
+/// Terminate a child and its whole process tree on Windows (a `cmd /C` child
+/// may spawn grandchildren that keep inherited stdout/stderr pipes open).
+fn kill_child_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn tool_bash(input: &Value, cwd: &Path) -> ToolOutcome {
     let command = match req_str(input, "command") {
         Ok(v) => v,
@@ -587,8 +603,7 @@ fn tool_bash(input: &Value, cwd: &Path) -> ToolOutcome {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if started.elapsed() >= Duration::from_millis(timeout_ms) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_child_tree(&mut child);
                     return ToolOutcome::err(format!("command timed out after {timeout_ms} ms: {command}"));
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1534,9 +1549,15 @@ mod tests {
     fn bash_reports_exit_code_and_output() {
         let dir = tmp("bash");
         let mut state = ToolState::default();
+        // The Bash tool runs `cmd /C` on Windows and `/bin/bash -c` elsewhere.
+        let (ok_cmd, fail_cmd, silent_cmd) = if cfg!(windows) {
+            ("echo hello && cd", "echo bad 1>&2 & exit /b 3", "rem")
+        } else {
+            ("echo hello && pwd", "echo bad >&2; exit 3", "true")
+        };
         let ok = dispatch(
             "Bash",
-            &json!({"command": "echo hello && pwd"}),
+            &json!({"command": ok_cmd}),
             &mut state,
             &dir,
             &dir,
@@ -1551,7 +1572,7 @@ mod tests {
 
         let fail = dispatch(
             "Bash",
-            &json!({"command": "echo bad >&2; exit 3"}),
+            &json!({"command": fail_cmd}),
             &mut state,
             &dir,
             &dir,
@@ -1561,7 +1582,7 @@ mod tests {
         assert!(fail.content.contains("Exit code: 3"));
         assert!(fail.content.contains("bad"));
 
-        let silent = dispatch("Bash", &json!({"command": "true"}), &mut state, &dir, &dir, &[]);
+        let silent = dispatch("Bash", &json!({"command": silent_cmd}), &mut state, &dir, &dir, &[]);
         assert!(silent.content.contains("(no output)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1694,11 +1715,11 @@ mod tests {
             "git status"
         );
         assert_eq!(
-            permission_target("Read", &json!({"file_path": "~/a.txt"}), cwd, home),
+            permission_target("Read", &json!({"file_path": "~/a.txt"}), cwd, home).replace('\\', "/"),
             "/home/u/a.txt"
         );
         assert_eq!(
-            permission_target("Read", &json!({"file_path": "a.txt"}), cwd, home),
+            permission_target("Read", &json!({"file_path": "a.txt"}), cwd, home).replace('\\', "/"),
             "/work/a.txt"
         );
         assert_eq!(

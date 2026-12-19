@@ -236,8 +236,13 @@ fn message_text(notifications: &[Value]) -> String {
 fn acp_initialize_new_set_model_and_prompt_with_tool_loop() {
     let ws = Workspace::new("loop");
     ws.write("notes.txt", "hello from file\n");
+    let write_cmd = if cfg!(windows) {
+        "echo acp-ran> out.txt"
+    } else {
+        "printf 'acp-ran\\n' > out.txt"
+    };
     let server = MockServer::start(vec![
-        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": "printf 'acp-ran\\n' > out.txt"}))]),
+        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": write_cmd}))]),
         mock::text_response("ACP finished: acp-ran"),
     ])
     .unwrap();
@@ -294,7 +299,8 @@ fn acp_initialize_new_set_model_and_prompt_with_tool_loop() {
         })
         .count();
     assert!(chunk_count >= 2, "expected streamed message chunks, got {chunk_count}");
-    assert_eq!(std::fs::read_to_string(ws.cwd.join("out.txt")).unwrap(), "acp-ran\n");
+    let expected_out = if cfg!(windows) { "acp-ran\r\n" } else { "acp-ran\n" };
+    assert_eq!(std::fs::read_to_string(ws.cwd.join("out.txt")).unwrap(), expected_out);
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2, "mock requests: {}", requests.len());
@@ -369,8 +375,13 @@ fn acp_permission_deny_rule_still_blocks() {
 #[test]
 fn acp_session_cancel_stops_the_turn() {
     let ws = Workspace::new("cancel");
+    let sleep_cmd = if cfg!(windows) {
+        "%SystemRoot%\\System32\\ping.exe -n 3 127.0.0.1 >nul"
+    } else {
+        "sleep 2"
+    };
     let server = MockServer::start(vec![
-        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": "sleep 2"}))]),
+        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": sleep_cmd}))]),
         mock::text_response("should not run"),
     ])
     .unwrap();

@@ -257,16 +257,20 @@ pub fn matches_path(spec: &str, target: &str, cwd: &Path, home: &Path) -> bool {
     let Some(pattern) = expanded.to_str() else {
         return false;
     };
-    let Ok(glob) = globset::GlobBuilder::new(pattern).literal_separator(true).build() else {
+    // Glob patterns use `/` as separator; normalise Windows `\` separators so
+    // `literal_separator` and the `/**` suffix check behave the same on both platforms.
+    let pattern = pattern.replace(std::path::MAIN_SEPARATOR, "/");
+    let target_str = target_path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    let Ok(glob) = globset::GlobBuilder::new(&pattern).literal_separator(true).build() else {
         return false;
     };
     let matcher = glob.compile_matcher();
-    if matcher.is_match(&target_path) {
+    if matcher.is_match(&target_str) {
         return true;
     }
     // `dir/**` should also match `dir` itself.
     if let Some(stripped) = pattern.strip_suffix("/**") {
-        if target_path == Path::new(stripped) {
+        if target_str == stripped {
             return true;
         }
     }

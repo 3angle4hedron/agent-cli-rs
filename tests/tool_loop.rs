@@ -379,6 +379,18 @@ fn api_key_header_is_used_when_env_is_set() {
 #[test]
 fn hooks_receive_json_and_exit_two_blocks_bash() {
     let ws = Workspace::new("hooks");
+    let blocked_command =
+        if cfg!(windows) { "echo side effect > side_effect.txt" } else { "touch side_effect.txt" };
+    let pre_hook_command = if cfg!(windows) {
+        "%SystemRoot%\\System32\\more.com > pre_hook.json & echo hook-denied 1>&2 & exit /b 2"
+    } else {
+        "cat > \"$CLAUDE_PROJECT_DIR/pre_hook.json\"; echo hook-denied >&2; exit 2"
+    };
+    let notification_command = if cfg!(windows) {
+        "%SystemRoot%\\System32\\more.com > notification.json"
+    } else {
+        "cat > \"$CLAUDE_PROJECT_DIR/notification.json\""
+    };
     ws.write(
         ".claude/settings.json",
         &json!({
@@ -386,18 +398,18 @@ fn hooks_receive_json_and_exit_two_blocks_bash() {
                 "PreToolUse": [
                     {
                         "matcher": "Bash",
-                        "hooks": [{"type": "command", "command": "cat > \"$CLAUDE_PROJECT_DIR/pre_hook.json\"; echo hook-denied >&2; exit 2"}]
+                        "hooks": [{"type": "command", "command": pre_hook_command}]
                     }
                 ],
                 "Notification": [
-                    {"hooks": [{"type": "command", "command": "cat > \"$CLAUDE_PROJECT_DIR/notification.json\""}]}
+                    {"hooks": [{"type": "command", "command": notification_command}]}
                 ]
             }
         })
         .to_string(),
     );
     let server = MockServer::start(vec![
-        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": "touch side_effect.txt"}))]),
+        mock::tool_use_response(&[("toolu_1", "Bash", json!({"command": blocked_command}))]),
         mock::text_response("stopped by hook"),
     ])
     .unwrap();
@@ -417,10 +429,12 @@ fn hooks_receive_json_and_exit_two_blocks_bash() {
         !ws.cwd.join("side_effect.txt").exists(),
         "hook exit 2 must block the command"
     );
-    let payload: Value = serde_json::from_str(&std::fs::read_to_string(ws.cwd.join("pre_hook.json")).unwrap()).unwrap();
+    let hook_file = std::fs::read_to_string(ws.cwd.join("pre_hook.json")).unwrap();
+    let payload: Value = serde_json::from_str(&hook_file)
+        .unwrap_or_else(|e| panic!("pre_hook.json parse failed ({e}): {hook_file:?}"));
     assert_eq!(payload["hook_event_name"], "PreToolUse");
     assert_eq!(payload["tool_name"], "Bash");
-    assert_eq!(payload["tool_input"]["command"], "touch side_effect.txt");
+    assert_eq!(payload["tool_input"]["command"], blocked_command);
     assert_eq!(payload["permission_mode"], "bypassPermissions");
     assert!(payload["session_id"].as_str().unwrap().len() > 10);
     let requests = server.requests();
@@ -829,8 +843,13 @@ fn max_turns_can_stop_before_any_api_call_when_zero_is_clamped() {
 #[test]
 fn bash_timeout_is_enforced() {
     let ws = Workspace::new("timeout");
+    let sleep_cmd = if cfg!(windows) {
+        "%SystemRoot%\\System32\\ping.exe -n 31 127.0.0.1 >nul"
+    } else {
+        "sleep 30"
+    };
     let server = MockServer::start(vec![
-        mock::tool_use_response(&[("t1", "Bash", json!({"command": "sleep 30", "timeout": 1000}))]),
+        mock::tool_use_response(&[("t1", "Bash", json!({"command": sleep_cmd, "timeout": 1000}))]),
         mock::text_response("timed out"),
     ])
     .unwrap();
@@ -850,9 +869,7 @@ fn bash_timeout_is_enforced() {
     assert!(started.elapsed() < Duration::from_secs(15), "timeout not enforced");
     let requests = server.requests();
     let results = tool_result_blocks(&requests[1].body);
-    assert!(results[0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("timed out after 1000 ms"));
+    let content = results[0]["content"].as_str().unwrap();
+    assert!(content.contains("timed out after 1000 ms"), "{content}");
     assert_eq!(results[0]["is_error"], true);
 }
