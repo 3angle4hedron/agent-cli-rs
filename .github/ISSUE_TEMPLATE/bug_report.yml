@@ -1,0 +1,58 @@
+name: Bug report
+description: Something is broken or behaves differently than documented
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please include enough detail that someone else can reproduce it.
+        Do **not** paste secrets, tokens or private paths.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The actual behaviour, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands or clicks, in order.
+      placeholder: |
+        1. run `...`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Output of `--version` or the commit you built.
+      placeholder: "0.1.0 / 4b1ce84"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux x86_64
+        - Linux arm64
+        - macOS
+        - Windows
+        - Android
+        - Other / not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      description: Redact tokens, keys and personal paths.
+      render: text
