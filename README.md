@@ -97,7 +97,7 @@ Everything is Rust: one binary per job, egui for GUIs, no Python/Node runtimes i
 | [community-build-rs](https://github.com/Hermes-cli-rs/community-build-rs) | community release loop: issues and build requests -> master brain plan -> PR -> release |
 
 - **How it works together:** [HOW-IT-WORKS.md](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/HOW-IT-WORKS.md)
-- **Stack manifest:** [stack.json](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/stack.json) · stack version `0.5.0` · this part `agent-cli-rs` synced from commit `e45dfb0`
+- **Stack manifest:** [stack.json](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/stack.json) · stack version `0.5.0` · this part `agent-cli-rs` (commit record lives in stack.json, not here: a part README citing its own commit hash can never be committed in sync)
 - **Self-description:** `stack-part.json` · **Canonical excerpt:** [POSITIONING.md](https://github.com/Hermes-cli-rs/hermes-stack/blob/main/POSITIONING.md)
 <!-- STACK:AUTO:END stack -->
 
