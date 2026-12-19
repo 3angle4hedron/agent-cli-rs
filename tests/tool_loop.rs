@@ -379,6 +379,16 @@ fn api_key_header_is_used_when_env_is_set() {
 #[test]
 fn hooks_receive_json_and_exit_two_blocks_bash() {
     let ws = Workspace::new("hooks");
+    #[cfg(windows)]
+    let (pre_hook, notification) = (
+        "more > %CLAUDE_PROJECT_DIR%\\pre_hook.json & echo hook-denied 1>&2 & exit 2",
+        "more > %CLAUDE_PROJECT_DIR%\\notification.json",
+    );
+    #[cfg(not(windows))]
+    let (pre_hook, notification) = (
+        "cat > \"$CLAUDE_PROJECT_DIR/pre_hook.json\"; echo hook-denied >&2; exit 2",
+        "cat > \"$CLAUDE_PROJECT_DIR/notification.json\"",
+    );
     ws.write(
         ".claude/settings.json",
         &json!({
@@ -386,11 +396,11 @@ fn hooks_receive_json_and_exit_two_blocks_bash() {
                 "PreToolUse": [
                     {
                         "matcher": "Bash",
-                        "hooks": [{"type": "command", "command": "cat > \"$CLAUDE_PROJECT_DIR/pre_hook.json\"; echo hook-denied >&2; exit 2"}]
+                        "hooks": [{"type": "command", "command": pre_hook}]
                     }
                 ],
                 "Notification": [
-                    {"hooks": [{"type": "command", "command": "cat > \"$CLAUDE_PROJECT_DIR/notification.json\""}]}
+                    {"hooks": [{"type": "command", "command": notification}]}
                 ]
             }
         })

@@ -71,6 +71,22 @@ fn matcher_matches(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
     }
 }
 
+/// Kill the hook shell and its children so orphaned processes cannot keep the
+/// output pipes open after a timeout.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_hook_command(
     command: &str,
     stdin_payload: &str,
@@ -107,8 +123,7 @@ fn run_hook_command(
             Ok(Some(_)) => break,
             Ok(None) => {
                 if started.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_tree(&mut child);
                     return (
                         None,
                         String::new(),

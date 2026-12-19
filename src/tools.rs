@@ -557,6 +557,22 @@ fn tool_multi_edit(input: &Value, state: &mut ToolState, cwd: &Path, home: &Path
     ToolOutcome::ok(format!("Applied {} edits to {}.", edits.len(), path.display()))
 }
 
+/// Kill the shell and any child process it spawned so orphaned children do
+/// not keep holding the stdout/stderr pipes open.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn tool_bash(input: &Value, cwd: &Path) -> ToolOutcome {
     let command = match req_str(input, "command") {
         Ok(v) => v,
@@ -587,8 +603,7 @@ fn tool_bash(input: &Value, cwd: &Path) -> ToolOutcome {
             Ok(Some(_)) => break,
             Ok(None) => {
                 if started.elapsed() >= Duration::from_millis(timeout_ms) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_tree(&mut child);
                     return ToolOutcome::err(format!("command timed out after {timeout_ms} ms: {command}"));
                 }
                 std::thread::sleep(Duration::from_millis(10));
