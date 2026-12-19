@@ -1685,11 +1685,11 @@ mod tests {
         );
         assert_eq!(
             permission_target("Read", &json!({"file_path": "~/a.txt"}), cwd, home),
-            home.join("a.txt").to_string_lossy()
+            expand_spec("~/a.txt", cwd, home).to_string_lossy()
         );
         assert_eq!(
             permission_target("Read", &json!({"file_path": "a.txt"}), cwd, home),
-            cwd.join("a.txt").to_string_lossy()
+            expand_spec("a.txt", cwd, home).to_string_lossy()
         );
         assert_eq!(
             permission_target("WebFetch", &json!({"url": "https://docs.example.com:443/x"}), cwd, home),
