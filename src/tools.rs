@@ -1534,14 +1534,11 @@ mod tests {
     fn bash_reports_exit_code_and_output() {
         let dir = tmp("bash");
         let mut state = ToolState::default();
-        let ok = dispatch(
-            "Bash",
-            &json!({"command": "echo hello && pwd"}),
-            &mut state,
-            &dir,
-            &dir,
-            &[],
-        );
+        #[cfg(windows)]
+        let (ok_cmd, fail_cmd, silent_cmd) = ("echo hello && cd", "echo bad 1>&2 & exit 3", "rem");
+        #[cfg(not(windows))]
+        let (ok_cmd, fail_cmd, silent_cmd) = ("echo hello && pwd", "echo bad >&2; exit 3", "true");
+        let ok = dispatch("Bash", &json!({"command": ok_cmd}), &mut state, &dir, &dir, &[]);
         assert!(!ok.is_error, "{}", ok.content);
         assert!(ok.content.starts_with("Exit code: 0"));
         assert!(ok.content.contains("hello"));
@@ -1549,19 +1546,12 @@ mod tests {
             .content
             .contains(&dir.file_name().unwrap().to_string_lossy().to_string()));
 
-        let fail = dispatch(
-            "Bash",
-            &json!({"command": "echo bad >&2; exit 3"}),
-            &mut state,
-            &dir,
-            &dir,
-            &[],
-        );
+        let fail = dispatch("Bash", &json!({"command": fail_cmd}), &mut state, &dir, &dir, &[]);
         assert!(fail.is_error);
         assert!(fail.content.contains("Exit code: 3"));
         assert!(fail.content.contains("bad"));
 
-        let silent = dispatch("Bash", &json!({"command": "true"}), &mut state, &dir, &dir, &[]);
+        let silent = dispatch("Bash", &json!({"command": silent_cmd}), &mut state, &dir, &dir, &[]);
         assert!(silent.content.contains("(no output)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1695,11 +1685,11 @@ mod tests {
         );
         assert_eq!(
             permission_target("Read", &json!({"file_path": "~/a.txt"}), cwd, home),
-            "/home/u/a.txt"
+            home.join("a.txt").to_string_lossy()
         );
         assert_eq!(
             permission_target("Read", &json!({"file_path": "a.txt"}), cwd, home),
-            "/work/a.txt"
+            cwd.join("a.txt").to_string_lossy()
         );
         assert_eq!(
             permission_target("WebFetch", &json!({"url": "https://docs.example.com:443/x"}), cwd, home),

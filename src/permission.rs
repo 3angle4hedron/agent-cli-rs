@@ -265,7 +265,7 @@ pub fn matches_path(spec: &str, target: &str, cwd: &Path, home: &Path) -> bool {
         return true;
     }
     // `dir/**` should also match `dir` itself.
-    if let Some(stripped) = pattern.strip_suffix("/**") {
+    if let Some(stripped) = pattern.strip_suffix("/**").or_else(|| pattern.strip_suffix("\\**")) {
         if target_path == Path::new(stripped) {
             return true;
         }
