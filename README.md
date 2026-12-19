@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/hero.svg" width="1200" alt="agent-cli-rs — clean-room agentic coding CLI in Rust">
+
 <pre>
  █▀▀ █░░ ▄▀█ █░█ █▀▄ █▀▀   █▀▀ █▀█ █▀▄ █▀▀   █▀█ █▀ █▀
  █▄▄ █░█ █▀█ █▄█ █▄▀ ██▄   █▄▄ █▄█ █▄▀ ██▄   █▀▄ ▄█ ▄█

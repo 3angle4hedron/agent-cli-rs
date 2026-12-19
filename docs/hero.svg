@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-label="agent-cli-rs — clean-room agentic coding CLI in Rust">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#14141f" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="glow" cx="0.82" cy="-0.15" r="0.95">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#8b5cf6" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#6d28d9"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="card"><rect x="0" y="0" width="1200" height="260" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1200" height="260" fill="#0b0b0f"/>
+    <rect width="1200" height="260" fill="url(#grid)"/>
+    <rect width="1200" height="260" fill="url(#glow)"/>
+    <rect x="56" y="40" width="120" height="2" fill="url(#rule)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1199" height="259" rx="19.5" fill="none" stroke="#23233a"/>
+  <rect x="56" y="72" width="64" height="64" rx="16" fill="#12121c" stroke="#2e2650"/>
+  <rect x="64" y="80" width="48" height="48" rx="12" fill="url(#mark)"/>
+  <path d="M78 94 V114 M98 94 V114 M78 104 H98" stroke="#0b0b0f" stroke-width="4.6" stroke-linecap="round" fill="none"/>
+  <text x="146" y="103" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="42" font-weight="700" letter-spacing="-0.6" fill="#f6f6fa">agent-cli-rs</text>
+  <text x="148" y="137" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="17.5" fill="#a4a4ba">Clean-room agentic coding CLI in Rust: REPL, headless and ACP server</text>
+  <rect x="148.0" y="170" width="142.5" height="30" rx="15" fill="#12121c" stroke="#26263a"/><circle cx="163.0" cy="185" r="3" fill="#8b5cf6"/><text x="172.0" y="189.5" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" fill="#c8c8d8">REPL · headless</text>
+  <rect x="300.5" y="170" width="113.9" height="30" rx="15" fill="#12121c" stroke="#26263a"/><circle cx="315.5" cy="185" r="3" fill="#8b5cf6"/><text x="324.5" y="189.5" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" fill="#c8c8d8">ACP server</text>
+  <rect x="424.4" y="170" width="136.8" height="30" rx="15" fill="#12121c" stroke="#26263a"/><circle cx="439.4" cy="185" r="3" fill="#8b5cf6"/><text x="448.4" y="189.5" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" fill="#c8c8d8">prompt caching</text>
+  <rect x="571.1" y="170" width="163.8" height="30" rx="15" fill="#12121c" stroke="#26263a"/><circle cx="586.1" cy="185" r="3" fill="#8b5cf6"/><text x="595.1" y="189.5" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" font-size="12.5" fill="#c8c8d8">permissions + hooks</text>
+  <rect x="860" y="46" width="290" height="168" rx="14" fill="#0e0e16" stroke="#23233a"/>
+  <rect x="860.5" y="46.5" width="289" height="32" rx="13.5" fill="#12121c"/>
+  <line x1="860" y1="79" x2="1150" y2="79" stroke="#23233a"/>
+  <circle cx="882" cy="62.5" r="4.5" fill="#3a3a52"/>
+  <circle cx="900" cy="62.5" r="4.5" fill="#3a3a52"/>
+  <circle cx="918" cy="62.5" r="4.5" fill="#8b5cf6" fill-opacity="0.85"/>
+  <text x="882" y="92" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#7ee0b8">$ claude-code-rs</text>
+  <text x="882" y="116" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#7ee0b8">$ claude-code-rs -p 'fix tests'</text>
+  <text x="882" y="140" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#7ee0b8">$ claude-code-rs --headless</text>
+  <text x="882" y="164" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#7ee0b8">$ claude-code-rs --acp</text>
+</svg>
