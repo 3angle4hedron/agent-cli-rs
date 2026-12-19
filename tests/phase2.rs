@@ -2,7 +2,6 @@
 //! WebFetch, output styles, extended thinking, custom-command frontmatter
 //! enforcement and the new slash commands. No network, no real credentials.
 
-
 #![cfg(unix)] // unix-only test harness (chmod +x shims)
 
 mod common;
