@@ -1,0 +1,863 @@
+//! claude-code-rs pure permission policy core in Rattle's Rust dialect.
+//!
+//! Ports the pure decision logic of `src/permission.rs`:
+//!   1. `PermissionMode` parsing (default | plan | acceptEdits | bypassPermissions);
+//!   2. `Rule` parsing (`Tool` or `Tool(spec)`);
+//!   3. `tool_kind` classification (readonly | edit | execute);
+//!   4. `matches_shell` (`prefix:*` command prefixes, exact commands);
+//!   5. `matches_host` (`domain:example.com` hosts and subdomains);
+//!   6. `expand_spec` / `matches_path` (`~`, relative paths, `.`/`..`, globs);
+//!   7. `evaluate`: deny rules win over allow rules, which win over the mode default.
+//!
+//! No I/O, no clock, no environment. The Rust twin in `../twin` is the differential
+//! oracle (it calls `claude_code_rs::permission` directly); `../vectors/policy-v1.tsv`
+//! pins it and `../check.sh` diffs Rattle against the twin.
+//!
+//! ASCII-only domain: Rattle folds with ASCII lowercase/whitespace, so non-ASCII
+//! inputs are compared on ASCII semantics only.
+
+#![dialect(Rust)]
+
+/// MCP tool name prefix (`src/mcp.rs` TOOL_PREFIX).
+pub const TOOL_PREFIX: &str = "mcp__";
+
+fn copy_str(s: &str) -> String {
+    let mut out = String::new();
+    out.push_str(s);
+    out
+}
+
+fn slice_str(s: &str, a: usize, b: usize) -> String {
+    let mut out = String::new();
+    if a < b {
+        out.push_str(&s[a..b]);
+    }
+    out
+}
+
+fn ascii_lower(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+fn ascii_eq_ignore_case(a: &str, b: &str) -> bool {
+    ascii_lower(a) == ascii_lower(b)
+}
+
+fn find_byte(s: &str, b: u8) -> usize {
+    let bs = s.as_bytes();
+    let mut i = 0;
+    while i < bs.len() {
+        if bs[i] == b {
+            return i;
+        }
+        i += 1;
+    }
+    bs.len()
+}
+
+/// Classify a tool by name; unknown tools (including MCP tools) are `execute`.
+pub fn tool_kind(tool: &str) -> &'static str {
+    match tool {
+        "Read" | "Glob" | "Grep" | "LS" | "TodoWrite" | "Task" | "WebFetch" | "WebSearch"
+        | "Skill" | "TaskList" | "TaskOutput" => "readonly",
+        "Write" | "Edit" | "MultiEdit" => "edit",
+        _ => "execute",
+    }
+}
+
+/// Parse a permission mode name; returns the canonical name or `ERR <message>`.
+pub fn mode_parse(text: &str) -> String {
+    let t = text.trim();
+    if t == "default" {
+        return copy_str("default");
+    }
+    if t == "plan" {
+        return copy_str("plan");
+    }
+    if t == "acceptEdits" {
+        return copy_str("acceptEdits");
+    }
+    if t == "bypassPermissions" {
+        return copy_str("bypassPermissions");
+    }
+    let mut msg = String::from("ERR unknown permission mode '");
+    msg.push_str(text);
+    msg.push_str("': expected default, plan, acceptEdits or bypassPermissions");
+    msg
+}
+
+/// One parsed permission rule; an empty `spec` means the rule has no spec.
+pub struct Rule {
+    pub tool: String,
+    pub spec: String,
+}
+
+/// Result of parsing one rule text.
+pub struct ParsedRule {
+    pub ok: bool,
+    pub tool: String,
+    pub spec: String,
+    pub err: String,
+}
+
+fn parsed_err(msg: String) -> ParsedRule {
+    ParsedRule {
+        ok: false,
+        tool: String::new(),
+        spec: String::new(),
+        err: msg,
+    }
+}
+
+/// Parse `Tool` or `Tool(spec)`; the tool name must be non-empty.
+pub fn parse_rule(text: &str) -> ParsedRule {
+    let t = text.trim();
+    if t.len() == 0 {
+        return parsed_err(String::from("empty permission rule"));
+    }
+    let tb = t.as_bytes();
+    let open = find_byte(t, 40);
+    if open < tb.len() {
+        if tb[tb.len() - 1] == 41 {
+            let tool = t[0..open].trim();
+            let spec = slice_str(t, open + 1, tb.len() - 1);
+            let spec = spec.trim();
+            if tool.len() == 0 {
+                let mut e = String::from("permission rule '");
+                e.push_str(t);
+                e.push_str("' has no tool name");
+                return parsed_err(e);
+            }
+            return ParsedRule {
+                ok: true,
+                tool: copy_str(tool),
+                spec: copy_str(spec),
+                err: String::new(),
+            };
+        }
+        let mut e = String::from("permission rule '");
+        e.push_str(t);
+        e.push_str("' is missing a closing ')'");
+        return parsed_err(e);
+    }
+    for c in t.chars() {
+        if c.is_whitespace() {
+            let mut e = String::from("permission rule '");
+            e.push_str(t);
+            e.push_str("' is not a tool name");
+            return parsed_err(e);
+        }
+    }
+    ParsedRule {
+        ok: true,
+        tool: copy_str(t),
+        spec: String::new(),
+        err: String::new(),
+    }
+}
+
+/// Text form of a rule, e.g. `Bash(git:*)`.
+pub fn rule_label(rule: &Rule) -> String {
+    if rule.spec.len() == 0 {
+        return copy_str(rule.tool.as_str());
+    }
+    let mut out = copy_str(rule.tool.as_str());
+    out.push('(');
+    out.push_str(rule.spec.as_str());
+    out.push(')');
+    out
+}
+
+/// Shell rule: `prefix:*` matches commands starting with `prefix`; anything
+/// else must equal the command exactly.
+pub fn matches_shell(spec: &str, command: &str) -> bool {
+    let command = command.trim();
+    let spec = spec.trim();
+    let sb = spec.as_bytes();
+    if sb.len() >= 2 && sb[sb.len() - 2] == 58 && sb[sb.len() - 1] == 42 {
+        let prefix = slice_str(spec, 0, sb.len() - 2);
+        if !command.starts_with(prefix.as_str()) {
+            return false;
+        }
+        let rest = slice_str(command, prefix.len(), command.len());
+        if rest.len() == 0 {
+            return true;
+        }
+        let rb = rest.as_bytes();
+        return rb[0] == 32 || rb[0] == 9 || rb[0] == 58;
+    }
+    command == spec
+}
+
+/// Host rule: `domain:example.com` (or plain `example.com`) matches the host
+/// itself and its subdomains.
+pub fn matches_host(spec: &str, host: &str) -> bool {
+    let trimmed = spec.trim();
+    let mut wanted_raw = trimmed;
+    if trimmed.starts_with("domain:") {
+        wanted_raw = &trimmed[7..trimmed.len()];
+    }
+    let wanted = ascii_lower(wanted_raw);
+    let host_l = ascii_lower(host.trim());
+    if host_l == wanted {
+        return true;
+    }
+    let mut suffix = String::from(".");
+    suffix.push_str(wanted.as_str());
+    host_l.ends_with(suffix.as_str())
+}
+
+fn join_path(base: &str, rel: &str) -> String {
+    if base.len() == 0 {
+        return copy_str(rel);
+    }
+    if rel.len() == 0 {
+        return copy_str(base);
+    }
+    let mut out = copy_str(base);
+    let bb = base.as_bytes();
+    if bb[bb.len() - 1] != 47 {
+        out.push('/');
+    }
+    out.push_str(rel);
+    out
+}
+
+/// Lexical path normalisation: drop `.`, resolve `..` by popping, collapse
+/// duplicate slashes; a leading `/` stays.
+fn normalize(raw: &str) -> String {
+    let absolute = raw.starts_with('/');
+    let mut parts: Vec<String> = Vec::new();
+    for seg in raw.split('/') {
+        if seg.len() == 0 || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.len() > 0 {
+                parts.pop();
+            }
+            continue;
+        }
+        parts.push(copy_str(seg));
+    }
+    let mut out = String::new();
+    if absolute {
+        out.push('/');
+    }
+    let mut i = 0;
+    while i < parts.len() {
+        if i > 0 {
+            out.push('/');
+        }
+        out.push_str(parts[i].as_str());
+        i += 1;
+    }
+    out
+}
+
+/// Expand `~`, resolve relative specs against `cwd`, and normalise `.`/`..`.
+pub fn expand_spec(spec: &str, cwd: &str, home: &str) -> String {
+    let trimmed = spec.trim();
+    let mut raw = String::new();
+    if trimmed == "~" {
+        raw = copy_str(home);
+    } else if trimmed.starts_with("~/") {
+        raw = join_path(home, slice_str(trimmed, 2, trimmed.len()).as_str());
+    } else if trimmed.starts_with("//") {
+        let mut s = String::from("/");
+        s.push_str(slice_str(trimmed, 2, trimmed.len()).as_str());
+        raw = s;
+    } else if trimmed.starts_with('/') {
+        raw = copy_str(trimmed);
+    } else {
+        raw = join_path(cwd, trimmed);
+    }
+    normalize(raw.as_str())
+}
+
+fn has_glob_chars(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 42 || b[i] == 63 || b[i] == 91 || b[i] == 123 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Component-wise prefix check (Rust `Path::starts_with`).
+fn path_starts_with(target: &str, prefix: &str) -> bool {
+    if prefix.len() == 0 {
+        return true;
+    }
+    if target == prefix {
+        return true;
+    }
+    if prefix == "/" {
+        return target.starts_with('/');
+    }
+    if target.starts_with(prefix) {
+        let tb = target.as_bytes();
+        if tb[prefix.len()] == 47 {
+            return true;
+        }
+    }
+    false
+}
+
+/// A glob pattern is valid when every `[` has a `]` and braces balance.
+fn pattern_valid(pat: &str) -> bool {
+    let b = pat.as_bytes();
+    let mut i = 0;
+    let mut depth: usize = 0;
+    while i < b.len() {
+        if b[i] == 91 {
+            let mut k = i + 1;
+            let mut found = false;
+            while k < b.len() {
+                if b[k] == 93 {
+                    found = true;
+                    break;
+                }
+                k += 1;
+            }
+            if !found {
+                return false;
+            }
+            i = k + 1;
+            continue;
+        }
+        if b[i] == 123 {
+            depth += 1;
+        } else if b[i] == 125 {
+            if depth == 0 {
+                return false;
+            }
+            depth -= 1;
+        }
+        i += 1;
+    }
+    depth == 0
+}
+
+fn split_slash(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in s.split('/') {
+        out.push(copy_str(part));
+    }
+    out
+}
+
+/// Match one path segment: `*` any run, `?` one byte, `[abc]`/`[a-z]`/`[!a]` a class.
+fn seg_match(pat: &str, text: &str) -> bool {
+    let p = pat.as_bytes();
+    let t = text.as_bytes();
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    let mut star_j: usize = 0;
+    let mut star_i: usize = 0;
+    let mut has_star = false;
+    while i < t.len() {
+        if j < p.len() && p[j] == 42 {
+            has_star = true;
+            star_j = j;
+            star_i = i;
+            j += 1;
+            continue;
+        }
+        let mut matched = false;
+        let mut next_j = j;
+        if j < p.len() {
+            if p[j] == 63 {
+                matched = true;
+                next_j = j + 1;
+            } else if p[j] == 91 {
+                let mut k = j + 1;
+                while k < p.len() && p[k] != 93 {
+                    k += 1;
+                }
+                if k < p.len() {
+                    let mut neg = false;
+                    let mut start = j + 1;
+                    if start < k && (p[start] == 33 || p[start] == 94) {
+                        neg = true;
+                        start += 1;
+                    }
+                    let c = t[i];
+                    let mut hit = false;
+                    let mut m = start;
+                    while m < k {
+                        if m + 2 < k && p[m + 1] == 45 {
+                            if c >= p[m] && c <= p[m + 2] {
+                                hit = true;
+                            }
+                            m += 3;
+                        } else {
+                            if c == p[m] {
+                                hit = true;
+                            }
+                            m += 1;
+                        }
+                    }
+                    if hit != neg {
+                        matched = true;
+                        next_j = k + 1;
+                    }
+                }
+            } else if p[j] == t[i] {
+                matched = true;
+                next_j = j + 1;
+            }
+        }
+        if matched {
+            j = next_j;
+            i += 1;
+            continue;
+        }
+        if has_star {
+            star_i += 1;
+            i = star_i;
+            j = star_j + 1;
+            continue;
+        }
+        return false;
+    }
+    while j < p.len() && p[j] == 42 {
+        j += 1;
+    }
+    j == p.len()
+}
+
+/// Expand `{a,b}` alternations into separate patterns (nested braces allowed).
+fn expand_braces(pat: &str) -> Vec<String> {
+    let mut work: Vec<String> = Vec::new();
+    work.push(copy_str(pat));
+    let mut out: Vec<String> = Vec::new();
+    let mut guard = 0;
+    while work.len() > 0 && guard < 256 {
+        guard += 1;
+        let cur = work.pop().unwrap();
+        let b = cur.as_bytes();
+        let mut open = b.len();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == 123 {
+                open = i;
+                break;
+            }
+            i += 1;
+        }
+        if open == b.len() {
+            out.push(cur);
+            continue;
+        }
+        let mut depth: usize = 1;
+        let mut close = b.len();
+        let mut k = open + 1;
+        while k < b.len() {
+            if b[k] == 123 {
+                depth += 1;
+            } else if b[k] == 125 {
+                depth -= 1;
+                if depth == 0 {
+                    close = k;
+                    break;
+                }
+            }
+            k += 1;
+        }
+        if close == b.len() {
+            out.push(cur);
+            continue;
+        }
+        let prefix = slice_str(cur.as_str(), 0, open);
+        let inner = slice_str(cur.as_str(), open + 1, close);
+        let suffix = slice_str(cur.as_str(), close + 1, b.len());
+        let ib = inner.as_bytes();
+        let mut start: usize = 0;
+        let mut d: usize = 0;
+        let mut m: usize = 0;
+        while m <= ib.len() {
+            let at_end = m == ib.len();
+            let mut is_comma = false;
+            if !at_end && ib[m] == 44 && d == 0 {
+                is_comma = true;
+            }
+            if at_end || is_comma {
+                let part = slice_str(inner.as_str(), start, m);
+                let mut np = String::new();
+                np.push_str(prefix.as_str());
+                np.push_str(part.as_str());
+                np.push_str(suffix.as_str());
+                work.push(np);
+                start = m + 1;
+            } else if ib[m] == 123 {
+                d += 1;
+            } else if ib[m] == 125 {
+                if d > 0 {
+                    d -= 1;
+                }
+            }
+            m += 1;
+        }
+    }
+    out
+}
+
+/// Glob match with `literal_separator`: `*`/`?` stay inside one segment,
+/// a whole `**` segment crosses segments (zero or more; a trailing `**`
+/// needs at least one segment, matching globset).
+fn segments_match(pat: &str, text: &str) -> bool {
+    let ps = split_slash(pat);
+    let ts = split_slash(text);
+    let m = ps.len();
+    let n = ts.len();
+    let width = n + 1;
+    let total = (m + 1) * width;
+    let mut dp: Vec<bool> = Vec::new();
+    let mut z = 0;
+    while z < total {
+        dp.push(false);
+        z += 1;
+    }
+    dp[m * width + n] = true;
+    let mut ii = m;
+    while ii > 0 {
+        ii -= 1;
+        let is_globstar = ps[ii] == "**";
+        let mut jj = n + 1;
+        while jj > 0 {
+            jj -= 1;
+            if is_globstar {
+                if ii == m - 1 {
+                    if ii == 0 {
+                        dp[ii * width + jj] = true;
+                    } else {
+                        dp[ii * width + jj] = n - jj >= 1;
+                    }
+                } else {
+                    let mut v = dp[(ii + 1) * width + jj];
+                    if jj < n && dp[ii * width + (jj + 1)] {
+                        v = true;
+                    }
+                    dp[ii * width + jj] = v;
+                }
+            } else if jj < n {
+                if dp[(ii + 1) * width + (jj + 1)]
+                    && seg_match(ps[ii].as_str(), ts[jj].as_str())
+                {
+                    dp[ii * width + jj] = true;
+                }
+            }
+        }
+    }
+    dp[0]
+}
+
+/// Match a glob pattern against a whole path string.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    if !pattern_valid(pattern) {
+        return false;
+    }
+    let alts = expand_braces(pattern);
+    for a in alts.iter() {
+        if segments_match(a.as_str(), text) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Path rule: tilde expansion, glob support, or prefix match for plain paths.
+pub fn matches_path(spec: &str, target: &str, cwd: &str, home: &str) -> bool {
+    if target.len() == 0 {
+        return false;
+    }
+    let expanded = expand_spec(spec, cwd, home);
+    let target_path = expand_spec(target, cwd, home);
+    let spec_str = spec.trim();
+    if !has_glob_chars(spec_str) {
+        if target_path == expanded {
+            return true;
+        }
+        return path_starts_with(target_path.as_str(), expanded.as_str());
+    }
+    if glob_match(expanded.as_str(), target_path.as_str()) {
+        return true;
+    }
+    // `dir/**` should also match `dir` itself.
+    if expanded.ends_with("/**") {
+        let stripped = slice_str(expanded.as_str(), 0, expanded.len() - 3);
+        if target_path == stripped {
+            return true;
+        }
+    }
+    if expanded.ends_with("\\**") {
+        let stripped = slice_str(expanded.as_str(), 0, expanded.len() - 3);
+        if target_path == stripped {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when this rule matches a tool call.
+pub fn matches_rule(rule: &Rule, tool: &str, target: &str, cwd: &str, home: &str) -> bool {
+    let mut mcp_prefix_match = false;
+    if rule.tool.starts_with(TOOL_PREFIX) && tool != rule.tool.as_str() {
+        let mut pref = copy_str(rule.tool.as_str());
+        pref.push_str("__");
+        if tool.starts_with(pref.as_str()) {
+            mcp_prefix_match = true;
+        }
+    }
+    if !ascii_eq_ignore_case(rule.tool.as_str(), tool) && rule.tool != "*" && !mcp_prefix_match {
+        return false;
+    }
+    if rule.spec.len() == 0 {
+        return true;
+    }
+    if tool == "Bash" {
+        return matches_shell(rule.spec.as_str(), target);
+    }
+    if tool == "WebFetch" {
+        return matches_host(rule.spec.as_str(), target);
+    }
+    matches_path(rule.spec.as_str(), target, cwd, home)
+}
+
+fn parse_rule_list(csv: &str) -> Vec<Rule> {
+    let mut out: Vec<Rule> = Vec::new();
+    if csv == "-" || csv.trim().len() == 0 {
+        return out;
+    }
+    for part in csv.split(";;") {
+        let parsed = parse_rule(part);
+        if parsed.ok {
+            out.push(Rule {
+                tool: parsed.tool,
+                spec: parsed.spec,
+            });
+        }
+    }
+    out
+}
+
+/// Evaluate a tool call against deny rules, allow rules, then the mode default.
+/// Returns `ALLOW`, `DENY <message>`, `ASK <message>` or `ERR <message>`.
+pub fn evaluate(
+    mode_raw: &str,
+    tool: &str,
+    target: &str,
+    cwd: &str,
+    home: &str,
+    allow_csv: &str,
+    deny_csv: &str,
+) -> String {
+    let mode = mode_parse(mode_raw);
+    if mode.starts_with("ERR ") {
+        return mode;
+    }
+    let deny = parse_rule_list(deny_csv);
+    let allow = parse_rule_list(allow_csv);
+    for rule in deny.iter() {
+        if matches_rule(rule, tool, target, cwd, home) {
+            let mut out = String::from("DENY denied by permission rule ");
+            out.push_str(rule_label(rule).as_str());
+            return out;
+        }
+    }
+    for rule in allow.iter() {
+        if matches_rule(rule, tool, target, cwd, home) {
+            return String::from("ALLOW");
+        }
+    }
+    let kind = tool_kind(tool);
+    if mode == "bypassPermissions" {
+        return String::from("ALLOW");
+    }
+    if mode == "plan" {
+        if kind == "readonly" {
+            return String::from("ALLOW");
+        }
+        if kind == "edit" {
+            let mut out = String::from("DENY plan mode is read-only: ");
+            out.push_str(tool);
+            out.push_str(" is not allowed");
+            return out;
+        }
+        let mut out = String::from("DENY plan mode is read-only: ");
+        out.push_str(tool);
+        out.push_str(" is not allowed (exit plan mode to run it)");
+        return out;
+    }
+    if mode == "acceptEdits" {
+        if kind == "readonly" || kind == "edit" {
+            return String::from("ALLOW");
+        }
+        let mut out = String::from("ASK ");
+        out.push_str(tool);
+        out.push_str(" needs your approval (acceptEdits mode asks before shell commands)");
+        return out;
+    }
+    // default mode
+    if kind == "readonly" {
+        return String::from("ALLOW");
+    }
+    let mut out = String::from("ASK ");
+    out.push_str(tool);
+    out.push_str(" needs your approval (default mode asks before edits and shell commands)");
+    out
+}
+
+/// In-binary unit vectors; the same names and checks live in the Rust twin.
+pub fn selftest() -> Vec<(&'static str, bool)> {
+    let r = parse_rule("Bash(git:*)");
+    let r_plain = parse_rule("Read");
+    let r_empty = parse_rule("");
+    let r_open = parse_rule("Read(~/x");
+    let r_space = parse_rule("Bash rm -rf");
+    let r_notool = parse_rule("(x)");
+    let home = "/home/u";
+    let cwd = "/work";
+    let allow = "Bash(git:*);;Read(~/x)";
+    let deny = "Bash(git push:*)";
+    let mcp_allow = "mcp__files";
+    let mcp_deny = "mcp__files__delete";
+    vec![
+        (
+            "tool-kind-readonly",
+            tool_kind("Read") == "readonly" && tool_kind("Grep") == "readonly" && tool_kind("WebFetch") == "readonly",
+        ),
+        (
+            "tool-kind-edit",
+            tool_kind("Write") == "edit" && tool_kind("Edit") == "edit" && tool_kind("MultiEdit") == "edit",
+        ),
+        (
+            "tool-kind-unknown-execute",
+            tool_kind("Bash") == "execute" && tool_kind("mcp__x__y") == "execute",
+        ),
+        (
+            "mode-parse",
+            mode_parse(" plan ") == "plan"
+                && mode_parse("default") == "default"
+                && mode_parse("acceptEdits") == "acceptEdits"
+                && mode_parse("bypassPermissions") == "bypassPermissions",
+        ),
+        (
+            "mode-parse-unknown",
+            mode_parse("yolo")
+                == "ERR unknown permission mode 'yolo': expected default, plan, acceptEdits or bypassPermissions",
+        ),
+        (
+            "rule-parse",
+            r.ok
+                && r.tool == "Bash"
+                && r.spec == "git:*"
+                && r_plain.ok
+                && r_plain.tool == "Read"
+                && r_plain.spec.len() == 0,
+        ),
+        (
+            "rule-parse-errors",
+            !r_empty.ok
+                && r_empty.err == "empty permission rule"
+                && !r_open.ok
+                && r_open.err == "permission rule 'Read(~/x' is missing a closing ')'"
+                && !r_space.ok
+                && r_space.err == "permission rule 'Bash rm -rf' is not a tool name"
+                && !r_notool.ok
+                && r_notool.err == "permission rule '(x)' has no tool name",
+        ),
+        (
+            "shell-matching",
+            matches_shell("git:*", "git status")
+                && matches_shell("git:*", "git")
+                && matches_shell("git:*", "git:foo")
+                && !matches_shell("git:*", "gitk")
+                && !matches_shell("git:*", "sudo git status")
+                && matches_shell("npm run test:*", "npm run test -- --watch")
+                && !matches_shell("npm run test:*", "npm run testx")
+                && matches_shell("ls -la", "ls -la")
+                && !matches_shell("ls -la", "ls -la /tmp"),
+        ),
+        (
+            "host-matching",
+            matches_host("domain:example.com", "example.com")
+                && matches_host("domain:example.com", "docs.example.com")
+                && matches_host("example.com", "example.com")
+                && !matches_host("domain:example.com", "notexample.com"),
+        ),
+        (
+            "path-expand",
+            expand_spec("~/x", cwd, home) == "/home/u/x"
+                && expand_spec("notes.md", cwd, home) == "/work/notes.md"
+                && expand_spec("/a/b/../c", cwd, home) == "/a/c"
+                && expand_spec("//x", cwd, home) == "/x"
+                && expand_spec("~", cwd, home) == "/home/u",
+        ),
+        (
+            "path-prefix",
+            matches_path("~/x", "/home/u/x", cwd, home)
+                && matches_path("~/x", "/home/u/x/y.txt", cwd, home)
+                && !matches_path("~/x", "/home/u/xy", cwd, home)
+                && matches_path("notes.md", "/work/notes.md", cwd, home)
+                && !matches_path("notes.md", "/work/notes.md.bak", cwd, home),
+        ),
+        (
+            "path-glob",
+            matches_path("~/.ssh/*", "/home/u/.ssh/id_ed25519", cwd, home)
+                && !matches_path("~/.ssh/*", "/home/u/.other/id_ed25519", cwd, home)
+                && matches_path("/etc/**", "/etc/nginx/nginx.conf", cwd, home)
+                && matches_path("/etc/**", "/etc", cwd, home)
+                && !matches_path("/etc/**", "/etcetera", cwd, home),
+        ),
+        (
+            "evaluate-allow-deny",
+            evaluate("default", "Bash", "git status", cwd, home, allow, deny) == "ALLOW"
+                && evaluate("default", "Bash", "git push origin main", cwd, home, allow, deny)
+                    == "DENY denied by permission rule Bash(git push:*)"
+                && evaluate("default", "Bash", "curl example.com", cwd, home, allow, deny)
+                    == "ASK Bash needs your approval (default mode asks before edits and shell commands)",
+        ),
+        (
+            "evaluate-plan",
+            evaluate("plan", "Read", "/work/a.txt", cwd, home, "-", "-") == "ALLOW"
+                && evaluate("plan", "Write", "/work/a.txt", cwd, home, "-", "-")
+                    == "DENY plan mode is read-only: Write is not allowed"
+                && evaluate("plan", "Bash", "ls", cwd, home, "-", "-")
+                    == "DENY plan mode is read-only: Bash is not allowed (exit plan mode to run it)",
+        ),
+        (
+            "evaluate-accept-edits",
+            evaluate("acceptEdits", "Write", "/work/a.txt", cwd, home, "-", "-") == "ALLOW"
+                && evaluate("acceptEdits", "Bash", "curl x", cwd, home, "-", "-")
+                    == "ASK Bash needs your approval (acceptEdits mode asks before shell commands)",
+        ),
+        (
+            "evaluate-bypass",
+            evaluate("bypassPermissions", "Bash", "curl x", cwd, home, "-", "-") == "ALLOW"
+                && evaluate("bypassPermissions", "Bash", "git push origin main", cwd, home, allow, deny)
+                    == "DENY denied by permission rule Bash(git push:*)",
+        ),
+        (
+            "evaluate-mcp",
+            evaluate("default", "mcp__files__read_file", "", cwd, home, mcp_allow, mcp_deny) == "ALLOW"
+                && evaluate("default", "mcp__files__delete", "", cwd, home, mcp_allow, mcp_deny)
+                    == "DENY denied by permission rule mcp__files__delete"
+                && evaluate("default", "mcp__other__run", "", cwd, home, mcp_allow, mcp_deny)
+                    == "ASK mcp__other__run needs your approval (default mode asks before edits and shell commands)",
+        ),
+        (
+            "evaluate-invalid-mode",
+            evaluate("yolo", "Read", "/work/a.txt", cwd, home, "-", "-")
+                == "ERR unknown permission mode 'yolo': expected default, plan, acceptEdits or bypassPermissions",
+        ),
+    ]
+}

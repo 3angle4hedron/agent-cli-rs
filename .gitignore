@@ -1,6 +1,10 @@
 /target/
 /dist/
 
+# Rattle core build output and twin target
+/rattle/build/
+/rattle/twin/target/
+
 # Secrets — never commit
 .env
 .env.*

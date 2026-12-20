@@ -1,0 +1,95 @@
+# argsline	want_exit	want_out
+mode default	0	default
+mode plan	0	plan
+mode acceptEdits	0	acceptEdits
+mode bypassPermissions	0	bypassPermissions
+mode yolo	0	ERR unknown permission mode 'yolo': expected default, plan, acceptEdits or bypassPermissions
+rule Read	0	OK Read
+rule Bash(git:*)	0	OK Bash(git:*)
+rule Read(~/x)	0	OK Read(~/x)
+rule Read()	0	OK Read
+rule (x)	0	ERR permission rule '(x)' has no tool name
+rule Read(~/x	0	ERR permission rule 'Read(~/x' is missing a closing ')'
+rule *	0	OK *
+kind Read	0	readonly
+kind Grep	0	readonly
+kind WebFetch	0	readonly
+kind Write	0	edit
+kind MultiEdit	0	edit
+kind Bash	0	execute
+kind mcp__x__y	0	execute
+shell git:* git	0	match
+shell git:* git:foo	0	match
+shell git:* gitk	0	nomatch
+shell git:* sudo	0	nomatch
+shell ls ls	0	match
+shell ls lsx	0	nomatch
+host domain:example.com example.com	0	match
+host domain:example.com docs.example.com	0	match
+host domain:example.com notexample.com	0	nomatch
+host example.com sub.example.com	0	match
+path ~/.ssh/* /home/u/.ssh/id_ed25519 /work /home/u	0	match
+path ~/.ssh/* /home/u/.other/id_ed25519 /work /home/u	0	nomatch
+path ~/x /home/u/x /work /home/u	0	match
+path ~/x /home/u/x/y.txt /work /home/u	0	match
+path ~/x /home/u/xy /work /home/u	0	nomatch
+path ~ /home/u /work /home/u	0	match
+path ~ /home/u2 /work /home/u	0	nomatch
+path notes.md /work/notes.md /work /home/u	0	match
+path notes.md /work/notes.md.bak /work /home/u	0	nomatch
+path //x /x /work /home/u	0	match
+path /a/b/../c /a/c /work /home/u	0	match
+path /etc/** /etc/nginx/nginx.conf /work /home/u	0	match
+path /etc/** /etc /work /home/u	0	match
+path /etc/** /etcetera /work /home/u	0	nomatch
+path /work/** /work /work /home/u	0	match
+path /work/** /work/a/b /work /home/u	0	match
+path /work/** /work2/a /work /home/u	0	nomatch
+path /etc/*.conf /etc/nginx.conf /work /home/u	0	match
+path /etc/*.conf /etc/nginx/nginx.conf /work /home/u	0	nomatch
+path /a/**/b /a/b /work /home/u	0	match
+path /a/**/b /a/x/b /work /home/u	0	match
+path /a/**/b /a/x/y/b /work /home/u	0	match
+path /a/*/b /a/x/b /work /home/u	0	match
+path /a/*/b /a/x/y/b /work /home/u	0	nomatch
+path /a/?.txt /a/x.txt /work /home/u	0	match
+path /a/?.txt /a/xy.txt /work /home/u	0	nomatch
+path /a/{x,y}.txt /a/y.txt /work /home/u	0	match
+path /a/{x,y}.txt /a/z.txt /work /home/u	0	nomatch
+path /a/[xy].txt /a/x.txt /work /home/u	0	match
+path /a/[xy].txt /a/z.txt /work /home/u	0	nomatch
+path /a/[!x].txt /a/x.txt /work /home/u	0	nomatch
+path /a/[!x].txt /a/z.txt /work /home/u	0	match
+path /**/*.rs /a/b/c.rs /work /home/u	0	match
+path /**/*.rs /c.rs /work /home/u	0	match
+path *.rs b.rs /work /home/u	0	match
+path *.rs a/b.rs /work /home/u	0	nomatch
+evaluate default Bash git /work /home/u Bash(git:*) -	0	ALLOW
+evaluate default Bash git /work /home/u - Bash(git:*)	0	DENY denied by permission rule Bash(git:*)
+evaluate default Bash git /work /home/u Bash(git:*);;Read -	0	ALLOW
+evaluate default Read /work/a.txt /work /home/u - -	0	ALLOW
+evaluate default Read /work/a.txt /work /home/u read -	0	ALLOW
+evaluate default Read /work/a.txt /work /home/u * -	0	ALLOW
+evaluate default Read /work/a.txt /work /home/u Read( -	0	ALLOW
+evaluate default Write /work/a.txt /work /home/u - -	0	ASK Write needs your approval (default mode asks before edits and shell commands)
+evaluate default Write /work/a.txt /work /home/u Write(/work) -	0	ALLOW
+evaluate default Write /work2/a.txt /work /home/u Write(/work) -	0	ASK Write needs your approval (default mode asks before edits and shell commands)
+evaluate default Write /work/a.txt /work /home/u Write(/work/**) -	0	ALLOW
+evaluate default Write /work /work /home/u Write(/work/**) -	0	ALLOW
+evaluate default Write /work/a.txt /work /home/u Write(~/secrets/*) -	0	ASK Write needs your approval (default mode asks before edits and shell commands)
+evaluate default Write /home/u/secrets/k /work /home/u Write(~/secrets/*) -	0	ALLOW
+evaluate default WebFetch example.com /work /home/u WebFetch(domain:example.com) -	0	ALLOW
+evaluate default WebFetch sub.example.com /work /home/u WebFetch(domain:example.com) -	0	ALLOW
+evaluate default WebFetch notexample.com /work /home/u WebFetch(domain:example.com) -	0	ALLOW
+evaluate default WebFetch example.com /work /home/u - WebFetch(domain:example.com)	0	DENY denied by permission rule WebFetch(domain:example.com)
+evaluate default mcp__files__read_file - /work /home/u mcp__files mcp__files__delete	0	ALLOW
+evaluate default mcp__files__delete - /work /home/u mcp__files mcp__files__delete	0	DENY denied by permission rule mcp__files__delete
+evaluate default mcp__other__run - /work /home/u mcp__files mcp__files__delete	0	ASK mcp__other__run needs your approval (default mode asks before edits and shell commands)
+evaluate plan Read /work/a.txt /work /home/u - -	0	ALLOW
+evaluate plan Write /work/a.txt /work /home/u - -	0	DENY plan mode is read-only: Write is not allowed
+evaluate plan Bash ls /work /home/u - -	0	DENY plan mode is read-only: Bash is not allowed (exit plan mode to run it)
+evaluate acceptEdits Write /work/a.txt /work /home/u - -	0	ALLOW
+evaluate acceptEdits Bash ls /work /home/u - -	0	ASK Bash needs your approval (acceptEdits mode asks before shell commands)
+evaluate bypassPermissions Bash ls /work /home/u - -	0	ALLOW
+evaluate bypassPermissions Bash git /work /home/u - Bash(git:*)	0	DENY denied by permission rule Bash(git:*)
+evaluate yolo Read /work/a.txt /work /home/u - -	0	ERR unknown permission mode 'yolo': expected default, plan, acceptEdits or bypassPermissions

@@ -1,0 +1,152 @@
+//! CLI for the claude-code-rs pure permission policy core.
+//! Built with `rattle build --unproved` (see build.sh); emits static x86-64 Linux.
+//! The Rust twin `twin/target/release/claude-code-policy-twin` answers every command identically.
+
+#![dialect(Rust)]
+
+mod agent_policy;
+
+use std::env;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: claude-code-policy <mode TEXT|rule TEXT|kind TOOL|shell SPEC COMMAND|host SPEC HOST|path SPEC TARGET CWD HOME|evaluate MODE TOOL TARGET CWD HOME ALLOW DENY|selftest>\n";
+
+fn print_usage(out: &mut io::Stdout) -> io::Result<()> {
+    out.write_all(USAGE.as_bytes())?;
+    out.flush()
+}
+
+fn write_line(out: &mut io::Stdout, text: &str) -> io::Result<()> {
+    out.write_all(text.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn main() -> io::Result<ExitCode> {
+    let args: Vec<String> = env::args().collect();
+    let mut out = io::stdout();
+    if args.len() < 2 {
+        print_usage(&mut out)?;
+        return Ok(ExitCode::from(2));
+    }
+    let cmd = args[1].as_str();
+    if cmd == "mode" {
+        if args.len() != 3 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let res = agent_policy::mode_parse(args[2].as_str());
+        write_line(&mut out, res.as_str())?;
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "rule" {
+        if args.len() != 3 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let parsed = agent_policy::parse_rule(args[2].as_str());
+        if parsed.ok {
+            let rule = agent_policy::Rule {
+                tool: parsed.tool,
+                spec: parsed.spec,
+            };
+            let mut line = String::from("OK ");
+            line.push_str(agent_policy::rule_label(&rule).as_str());
+            write_line(&mut out, line.as_str())?;
+        } else {
+            let mut line = String::from("ERR ");
+            line.push_str(parsed.err.as_str());
+            write_line(&mut out, line.as_str())?;
+        }
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "kind" {
+        if args.len() != 3 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        write_line(&mut out, agent_policy::tool_kind(args[2].as_str()))?;
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "shell" {
+        if args.len() != 4 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let hit = agent_policy::matches_shell(args[2].as_str(), args[3].as_str());
+        if hit {
+            write_line(&mut out, "match")?;
+        } else {
+            write_line(&mut out, "nomatch")?;
+        }
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "host" {
+        if args.len() != 4 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let hit = agent_policy::matches_host(args[2].as_str(), args[3].as_str());
+        if hit {
+            write_line(&mut out, "match")?;
+        } else {
+            write_line(&mut out, "nomatch")?;
+        }
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "path" {
+        if args.len() != 6 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let hit = agent_policy::matches_path(
+            args[2].as_str(),
+            args[3].as_str(),
+            args[4].as_str(),
+            args[5].as_str(),
+        );
+        if hit {
+            write_line(&mut out, "match")?;
+        } else {
+            write_line(&mut out, "nomatch")?;
+        }
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "evaluate" {
+        if args.len() != 9 {
+            print_usage(&mut out)?;
+            return Ok(ExitCode::from(2));
+        }
+        let res = agent_policy::evaluate(
+            args[2].as_str(),
+            args[3].as_str(),
+            args[4].as_str(),
+            args[5].as_str(),
+            args[6].as_str(),
+            args[7].as_str(),
+            args[8].as_str(),
+        );
+        write_line(&mut out, res.as_str())?;
+        Ok(ExitCode::SUCCESS)
+    } else if cmd == "selftest" {
+        let checks = agent_policy::selftest();
+        let mut passed = 0;
+        let mut failed = 0;
+        for (name, ok) in checks.iter() {
+            if *ok {
+                let line = format!("PASS {}", name);
+                write_line(&mut out, line.as_str())?;
+                passed += 1;
+            } else {
+                let line = format!("FAIL {}", name);
+                write_line(&mut out, line.as_str())?;
+                failed += 1;
+            }
+        }
+        let summary = format!("vectors: {} passed, {} failed, {} total", passed, failed, passed + failed);
+        write_line(&mut out, summary.as_str())?;
+        if failed == 0 {
+            Ok(ExitCode::SUCCESS)
+        } else {
+            Ok(ExitCode::from(1))
+        }
+    } else {
+        print_usage(&mut out)?;
+        Ok(ExitCode::from(2))
+    }
+}

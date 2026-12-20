@@ -1,0 +1,20 @@
+[package]
+name = "claude-code-policy-twin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust twin of the claude-code-rs Rattle permission policy core (differential oracle)"
+publish = false
+
+[[bin]]
+name = "claude-code-policy-twin"
+path = "src/main.rs"
+
+[dependencies]
+claude-code-rs = { path = "../.." }
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = 3
