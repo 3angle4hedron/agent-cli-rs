@@ -8,7 +8,7 @@ body:
       value: |
         Build requests are the community loop's input: `community-build scan` picks this issue up,
         the master brain turns it into a plan, and the result arrives as a pull request and the
-        next tagged release. See `HOW-IT-WORKS.md` in `hermes-stack` for the full flow.
+        next tagged release. See `HOW-IT-WORKS.md` in `lobotomy-stack` for the full flow.
   - type: textarea
     id: build
     attributes:

@@ -2,7 +2,7 @@
 
 ## Author
 
-- **Hermes-cli-rs** — author and maintainer ([@Hermes-cli-rs](https://github.com/Hermes-cli-rs)).
+- **Lobotomy-Labs** — author and maintainer ([@Lobotomy-Labs](https://github.com/Lobotomy-Labs)).
 
 ## AI assistance
 

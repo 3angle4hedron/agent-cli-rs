@@ -16,7 +16,7 @@ prebuilt() {
     exit 1
   }
   command -v curl >/dev/null || { echo "missing: curl (or install Rust to build instead)" >&2; exit 1; }
-  url="https://github.com/Hermes-cli-rs/agent-cli-rs/releases/download/v$version"
+  url="https://github.com/Lobotomy-Labs/agent-cli-rs/releases/download/v$version"
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
   curl -fsSL -o "$dir/claude-code-rs-x86_64-linux" "$url/claude-code-rs-v$version-x86_64-linux"
